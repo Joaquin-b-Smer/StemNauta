@@ -1,19 +1,19 @@
 /**
  * Dedicated Web Worker running HTDemucs ONNX via onnxruntime-web (WASM)
- * in STRICTLY SEQUENTIAL ULTRA-LOW-RAM MODE ("TODO DE A UNO").
+ * in STRICTLY SEQUENTIAL ULTRA-LOW-RAM MODE with CHECKPOINTING & ADAPTIVE 8s -> 5s -> 3s.
  *
- * Designed to run reliably even on PCs with < 4 GB RAM:
  * - Single-threaded ONNX WASM (`numThreads = 1`, `intraOpNumThreads = 1`,
  *   `interOpNumThreads = 1`, `enableCpuMemArena = false`, `enableMemPattern = false`).
- * - Model loaded ONCE from IndexedDB cache (quantized fp16 ~130 MB), JS buffer
- *   released immediately after session creation.
- * - Processes 1 stem at a time (Voz -> Batería -> Bajo -> Guitarra -> Otros).
- * - Processes 1 chunk (~7.8s / 343,980 samples, 1s overlap) at a time from IndexedDB.
- * - Immediately disposes tensors, saves chunk to IndexedDB, and waits 50ms for GC.
- * - Assembles each finished stem into a 16-bit WAV Blob on disk (IndexedDB) via
- *   streaming 1s crossfade without ever allocating full-song Float32Arrays in RAM.
- * - Automatic per-chunk retry in 5-second sub-blocks if any single chunk hits a
- *   transient WASM/memory error (never aborts the whole song).
+ * - Quantized fp16 model (~130 MB) loaded ONCE from IndexedDB cache; JS ArrayBuffer
+ *   is block-scoped and freed immediately after session creation.
+ * - Strictly 1 stem at a time (Voz -> Batería -> Bajo -> Guitarra -> Otros),
+ *   strictly 1 chunk at a time from IndexedDB (never 2 chunks or 2 stems in RAM).
+ * - Immediately disposes input & output tensors, saves chunk & checkpoint to
+ *   IndexedDB, clears references, and waits 50ms for browser GC.
+ * - On any memory/WASM/transient failure: never aborts with a fatal error; saves
+ *   exact checkpoint with stepped-down chunk mode (8s -> 5s -> 3s) and signals
+ *   `paused_recover` so the orchestrator terminates this worker (reclaiming 100%
+ *   of WASM memory), pauses 3 seconds, and spawns a clean worker right where it stopped.
  */
 
 /// <reference lib="webworker" />
@@ -28,9 +28,11 @@ import {
   saveCachedModelBuffer,
 } from "../lib/model-cache";
 import {
+  type ChunkBlockMode,
   clearOutputChunksStore,
   loadInputChunkFromDisk,
   loadStemChunkFromDisk,
+  saveCheckpointToDisk,
   saveStemChunkToDisk,
   saveStemWavBlobToDisk,
 } from "../lib/sequential-storage";
@@ -41,13 +43,17 @@ import {
 
 const SAMPLE_RATE = 44100;
 const SEGMENT_SAMPLES = 343980; // Exact HTDemucs ~7.8s segment @ 44.1 kHz
-const OVERLAP_SAMPLES = 44100; // 1.0s overlap between consecutive chunks
-const STRIDE_SAMPLES = SEGMENT_SAMPLES - OVERLAP_SAMPLES; // 299,880 samples (~6.8s)
+const OVERLAP_SAMPLES = 44100; // 1.0s overlap
+const STRIDE_SAMPLES = SEGMENT_SAMPLES - OVERLAP_SAMPLES; // 299,880 samples
 
-// Fallback sub-block size (5 seconds) used only if a single chunk needs retry
-const RETRY_SUB_SAMPLES = 5 * SAMPLE_RATE; // 220,500 samples
-const RETRY_SUB_OVERLAP = SAMPLE_RATE; // 44,100 samples (1.0s)
-const RETRY_SUB_STRIDE = RETRY_SUB_SAMPLES - RETRY_SUB_OVERLAP; // 176,400 samples
+// Sub-block step-down presets for low-RAM auto-recovery: 8s -> 5s -> 3s
+const SUB_5S_SAMPLES = 5 * SAMPLE_RATE; // 220,500 samples
+const SUB_5S_OVERLAP = SAMPLE_RATE; // 44,100 samples (1.0s)
+const SUB_5S_STRIDE = SUB_5S_SAMPLES - SUB_5S_OVERLAP; // 176,400 samples
+
+const SUB_3S_SAMPLES = 3 * SAMPLE_RATE; // 132,300 samples
+const SUB_3S_OVERLAP = Math.round(0.75 * SAMPLE_RATE); // 33,075 samples (0.75s)
+const SUB_3S_STRIDE = SUB_3S_SAMPLES - SUB_3S_OVERLAP; // 99,225 samples
 
 const GC_PAUSE_MS = 50;
 
@@ -67,13 +73,18 @@ const SEQUENTIAL_STEMS: readonly StemSpec[] = [
   { id: "other", label: "Otros", onnxIndex: 2, mergePianoIndex: 5 },
 ];
 
-interface SeparateSequentialMsg {
+interface SeparateResumeMsg {
   type: "separate";
+  filename: string;
   totalSamples: number;
   sampleRate: number;
   numChunks: number;
   refMean: number;
   refStd: number;
+  startStemIdx: number;
+  startChunkIdx: number;
+  chunkMode: ChunkBlockMode;
+  initialMaxPercent: number;
   ortWasmPath: string;
   baseUrl: string;
 }
@@ -91,19 +102,34 @@ function formatClock(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
+function stepDownChunkMode(mode: ChunkBlockMode): ChunkBlockMode {
+  if (mode === "8s") return "5s";
+  return "3s";
+}
+
+function buildWorkingStatusMessage(
+  stemIdx: number,
+  stemLabel: string,
+  processedSec: number,
+  totalSec: number
+): string {
+  return `Separando... Pista ${stemIdx + 1}/5 - ${stemLabel} - ${formatClock(processedSec)} / ${formatClock(totalSec)} - Modo Secuencial: de a una pista a la vez para que funcione en cualquier PC. Si se pausa, continúa solo. No cierres esta pestaña.`;
+}
+
 function postProgress(payload: {
   phase: "downloading" | "initializing" | "separating";
   percent: number;
   message: string;
   etaSeconds: number | null;
   downloadingModel: boolean;
+  paused?: boolean;
 }) {
   self.postMessage({ type: "progress", ...payload });
 }
 
 /**
- * Memory-efficient streaming fetch: pre-allocates a single Uint8Array when
- * content-length is known so we never double-buffer the 130 MB model in RAM.
+ * Single-allocation streaming fetch: pre-allocates one Uint8Array when
+ * content-length is known so the 130 MB model is never double-buffered in RAM.
  */
 async function fetchWithProgress(
   url: string,
@@ -111,7 +137,7 @@ async function fetchWithProgress(
 ): Promise<ArrayBuffer> {
   const res = await fetch(url, { mode: "cors" });
   if (!res.ok) {
-    throw new Error(`HTTP ${res.status} al descargar el modelo desde ${url}`);
+    throw new Error(`HTTP ${res.status}`);
   }
 
   const contentLength = Number(res.headers.get("content-length") || 0);
@@ -159,7 +185,6 @@ async function fetchWithProgress(
     return target.slice(0, offset).buffer;
   }
 
-  // Fallback when server omits content-length
   const parts: BlobPart[] = [];
   while (true) {
     const { done, value } = await reader.read();
@@ -179,14 +204,17 @@ async function fetchWithProgress(
   return mergedBlob.arrayBuffer();
 }
 
-async function loadOrDownloadModel(baseUrl: string): Promise<ArrayBuffer> {
+async function loadOrDownloadModel(
+  baseUrl: string,
+  floorPercent: number
+): Promise<ArrayBuffer> {
   // 1) Load ONCE from IndexedDB cache (100% offline after first download)
   const fromIdb = await loadCachedModelBuffer(MODEL_CACHE_KEY);
   if (fromIdb) {
     postProgress({
       phase: "initializing",
-      percent: 100,
-      message: "Modelo de IA cargado desde caché local (100% offline)...",
+      percent: Math.max(floorPercent, 10),
+      message: "Cargando modelo de IA desde caché local (100% offline)...",
       etaSeconds: 2,
       downloadingModel: false,
     });
@@ -200,20 +228,15 @@ async function loadOrDownloadModel(baseUrl: string): Promise<ArrayBuffer> {
     const ct = head.headers.get("content-type") || "";
     const len = Number(head.headers.get("content-length") || 0);
     if (head.ok && !ct.includes("text/html") && (len === 0 || len > 10_000_000)) {
-      postProgress({
-        phase: "downloading",
-        percent: 1,
-        message: "Descargando modelo de IA... 1%",
-        etaSeconds: null,
-        downloadingModel: true,
-      });
       const buf = await fetchWithProgress(localUrl, (loaded, total, eta) => {
         const denom = total > 0 ? total : MODEL_APPROX_MB * 1024 * 1024;
-        const pct = Math.min(99, Math.max(1, Math.round((loaded / denom) * 100)));
+        const frac = Math.min(1, loaded / denom);
+        const dlPct = Math.min(99, Math.max(1, Math.round(frac * 100)));
+        const overallPct = Math.max(floorPercent, Math.round(3 + frac * 15));
         postProgress({
           phase: "downloading",
-          percent: pct,
-          message: `Descargando modelo de IA... ${pct}%`,
+          percent: overallPct,
+          message: `Descargando modelo de IA... ${dlPct}%`,
           etaSeconds: eta,
           downloadingModel: true,
         });
@@ -224,13 +247,13 @@ async function loadOrDownloadModel(baseUrl: string): Promise<ArrayBuffer> {
       }
     }
   } catch {
-    // Local model not present — use quantized HF CDN model
+    // Local file absent — use quantized HF CDN model
   }
 
-  // 3) Download quantized fp16 model once from Hugging Face CDN and cache in IndexedDB
+  // 3) Download quantized fp16 model once from Hugging Face CDN and persist in IndexedDB
   postProgress({
     phase: "downloading",
-    percent: 1,
+    percent: Math.max(floorPercent, 3),
     message: "Descargando modelo de IA... 1%",
     etaSeconds: null,
     downloadingModel: true,
@@ -238,13 +261,15 @@ async function loadOrDownloadModel(baseUrl: string): Promise<ArrayBuffer> {
 
   const buf = await fetchWithProgress(HF_CDN_MODEL_URL, (loaded, total, eta) => {
     const denom = total > 0 ? total : MODEL_APPROX_MB * 1024 * 1024;
-    const pct = Math.min(99, Math.max(1, Math.round((loaded / denom) * 100)));
+    const frac = Math.min(1, loaded / denom);
+    const dlPct = Math.min(99, Math.max(1, Math.round(frac * 100)));
+    const overallPct = Math.max(floorPercent, Math.round(3 + frac * 15));
     const mbDone = (loaded / (1024 * 1024)).toFixed(1);
     const mbTot = (denom / (1024 * 1024)).toFixed(0);
     postProgress({
       phase: "downloading",
-      percent: pct,
-      message: `Descargando modelo de IA... ${pct}% (${mbDone} / ${mbTot} MB)`,
+      percent: overallPct,
+      message: `Descargando modelo de IA... ${dlPct}% (${mbDone} / ${mbTot} MB)`,
       etaSeconds: eta,
       downloadingModel: true,
     });
@@ -254,46 +279,18 @@ async function loadOrDownloadModel(baseUrl: string): Promise<ArrayBuffer> {
   return buf;
 }
 
-async function releaseSession(): Promise<void> {
-  if (cachedSession) {
-    try {
-      await cachedSession.release();
-    } catch {
-      // ignore release failure
-    }
-    cachedSession = null;
-  }
-}
-
-async function getOrCreateSession(
+async function createSingleThreadSession(
   ortWasmPath: string,
-  baseUrl: string
+  baseUrl: string,
+  floorPercent: number
 ): Promise<ort.InferenceSession> {
-  if (cachedSession) {
-    return cachedSession;
-  }
+  if (cachedSession) return cachedSession;
 
-  if (typeof WebAssembly !== "object") {
-    throw new Error(
-      "Tu navegador no soporta WebAssembly (WASM). Probá con Chrome, Edge, Firefox o Safari actualizado."
-    );
-  }
-
-  // STRICTLY 1-THREAD, LOW-RAM WASM CONFIGURATION
+  // STRICTLY 1-THREAD, LOW-MEMORY WASM CONFIG
   ort.env.wasm.wasmPaths = ortWasmPath;
   ort.env.wasm.numThreads = 1;
   ort.env.wasm.proxy = false;
   ort.env.wasm.simd = true;
-
-  let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(baseUrl);
-
-  postProgress({
-    phase: "initializing",
-    percent: 100,
-    message: "Preparando motor Demucs en Modo Secuencial (1 hilo, bajo consumo)...",
-    etaSeconds: 4,
-    downloadingModel: false,
-  });
 
   const sessionOptions: ort.InferenceSession.SessionOptions = {
     executionProviders: ["wasm"],
@@ -304,10 +301,19 @@ async function getOrCreateSession(
     graphOptimizationLevel: "basic",
   };
 
-  const modelBytes = new Uint8Array(modelBuffer);
-  // Immediately release extra JS ArrayBuffer reference after session init
-  cachedSession = await ort.InferenceSession.create(modelBytes, sessionOptions);
-  modelBuffer = null;
+  // Block-scope model ArrayBuffer so it is eligible for GC immediately after session creation
+  {
+    const modelBuffer = await loadOrDownloadModel(baseUrl, floorPercent);
+    postProgress({
+      phase: "initializing",
+      percent: Math.max(floorPercent, 19),
+      message: "Preparando motor Demucs en Modo Secuencial (1 hilo, bajo consumo)...",
+      etaSeconds: 4,
+      downloadingModel: false,
+    });
+    const modelBytes = new Uint8Array(modelBuffer);
+    cachedSession = await ort.InferenceSession.create(modelBytes, sessionOptions);
+  }
 
   await sleep(GC_PAUSE_MS);
   return cachedSession;
@@ -341,14 +347,13 @@ async function inferSingleStemWindow(
     2,
     SEGMENT_SAMPLES,
   ]);
-  let stemTensor: ort.Tensor | null = null;
   let outputs: Record<string, ort.Tensor> | null = null;
 
   try {
     outputs = await session.run({ [inputName]: inputTensor });
-    stemTensor = outputs[outputName] ?? Object.values(outputs)[0] ?? null;
+    const stemTensor = outputs[outputName] ?? Object.values(outputs)[0] ?? null;
     if (!stemTensor) {
-      throw new Error("El modelo ONNX no devolvió tensor de salida.");
+      throw new Error("Empty ONNX output tensor.");
     }
 
     const stemData = stemTensor.data as Float32Array;
@@ -386,31 +391,27 @@ async function inferSingleStemWindow(
       for (const t of Object.values(outputs)) {
         t?.dispose?.();
       }
-    } else {
-      stemTensor?.dispose?.();
     }
   }
 }
 
 /**
- * Process 1 chunk for 1 stem. If the full ~7.8s chunk throws any transient WASM
- * or memory error, automatically shrinks ONLY this chunk into 5-second sub-blocks
- * (with 1s crossfade overlap), resets session if needed, and retries cleanly.
+ * Run inference for ONE chunk using the active adaptive mode:
+ * - "8s": single ~7.8s pass
+ * - "5s": sequential 5-second sub-blocks with 1.0s overlap + 50ms GC pause
+ * - "3s": sequential 3-second sub-blocks with 0.75s overlap + 50ms GC pause
  */
-async function inferChunkWith5sFallback(
-  ortWasmPath: string,
-  baseUrl: string,
+async function inferChunkAdaptive(
+  session: ort.InferenceSession,
   chunkBuf: Float32Array,
   inLeft: Float32Array,
   inRight: Float32Array,
   validLen: number,
   stem: StemSpec,
-  onRetryNotice: () => void
+  chunkMode: ChunkBlockMode
 ): Promise<{ left: Float32Array; right: Float32Array }> {
-  // Primary pass: standard ~7.8s chunk
-  try {
-    const session = await getOrCreateSession(ortWasmPath, baseUrl);
-    return await inferSingleStemWindow(
+  if (chunkMode === "8s") {
+    return inferSingleStemWindow(
       session,
       chunkBuf,
       inLeft,
@@ -419,14 +420,11 @@ async function inferChunkWith5sFallback(
       validLen,
       stem
     );
-  } catch {
-    // Do NOT abort the song — drop to 5-second sub-blocks for ONLY this chunk
-    onRetryNotice();
-    await releaseSession();
-    await sleep(150);
   }
 
-  // Fallback pass: split ONLY this chunk into 5s sub-blocks with 1s linear crossfade
+  const subSamples = chunkMode === "5s" ? SUB_5S_SAMPLES : SUB_3S_SAMPLES;
+  const subStride = chunkMode === "5s" ? SUB_5S_STRIDE : SUB_3S_STRIDE;
+
   const outLeft = new Float32Array(validLen);
   const outRight = new Float32Array(validLen);
 
@@ -435,50 +433,37 @@ async function inferChunkWith5sFallback(
   let subIndex = 0;
 
   while (subStart < validLen) {
-    const subLen = Math.min(RETRY_SUB_SAMPLES, validLen - subStart);
-    let subResult: { left: Float32Array; right: Float32Array } | null = null;
+    const subLen = Math.min(subSamples, validLen - subStart);
+    let subResult: { left: Float32Array; right: Float32Array } | null =
+      await inferSingleStemWindow(
+        session,
+        chunkBuf,
+        inLeft,
+        inRight,
+        subStart,
+        subLen,
+        stem
+      );
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const session = await getOrCreateSession(ortWasmPath, baseUrl);
-        subResult = await inferSingleStemWindow(
-          session,
-          chunkBuf,
-          inLeft,
-          inRight,
-          subStart,
-          subLen,
-          stem
-        );
-        break;
-      } catch (err) {
-        if (attempt === 1) throw err;
-        await releaseSession();
-        await sleep(300);
+    const overlapLen = subIndex === 0 ? 0 : Math.max(0, prevEnd - subStart);
+    for (let i = 0; i < subLen; i++) {
+      const dst = subStart + i;
+      if (i < overlapLen && overlapLen > 0) {
+        const alpha = (i + 0.5) / overlapLen;
+        outLeft[dst] = outLeft[dst] * (1 - alpha) + subResult.left[i] * alpha;
+        outRight[dst] = outRight[dst] * (1 - alpha) + subResult.right[i] * alpha;
+      } else {
+        outLeft[dst] = subResult.left[i];
+        outRight[dst] = subResult.right[i];
       }
     }
 
-    if (subResult) {
-      const overlapLen = subIndex === 0 ? 0 : Math.max(0, prevEnd - subStart);
-      for (let i = 0; i < subLen; i++) {
-        const dst = subStart + i;
-        if (i < overlapLen && overlapLen > 0) {
-          const alpha = (i + 0.5) / overlapLen;
-          outLeft[dst] = outLeft[dst] * (1 - alpha) + subResult.left[i] * alpha;
-          outRight[dst] = outRight[dst] * (1 - alpha) + subResult.right[i] * alpha;
-        } else {
-          outLeft[dst] = subResult.left[i];
-          outRight[dst] = subResult.right[i];
-        }
-      }
-      subResult = null;
-    }
-
+    subResult = null;
     prevEnd = subStart + subLen;
-    await sleep(80);
+    await sleep(GC_PAUSE_MS);
 
     if (prevEnd >= validLen) break;
-    subStart += RETRY_SUB_STRIDE;
+    subStart += subStride;
     subIndex++;
   }
 
@@ -488,7 +473,7 @@ async function inferChunkWith5sFallback(
 /**
  * Assemble ONE finished stem sequentially from IndexedDB disk chunks into a
  * 16-bit Stereo WAV Blob using streaming 1s linear crossfade overlap-add.
- * Never allocates a full-song Float32Array in RAM!
+ * Never allocates full-song Float32Arrays in RAM.
  */
 async function assembleStemWavFromDisk(
   stemId: string,
@@ -508,7 +493,7 @@ async function assembleStemWavFromDisk(
   for (let c = 0; c < numChunks; c++) {
     let rec = await loadStemChunkFromDisk(stemId, c);
     if (!rec) {
-      throw new Error(`No se encontró el chunk ${c + 1} de la pista ${stemId} en disco.`);
+      throw new Error(`Missing stem chunk ${stemId}_${c}`);
     }
 
     const isFirst = c === 0;
@@ -520,7 +505,6 @@ async function assembleStemWavFromDisk(
         encodeInterleavedPcm16Slice(rec.left, rec.right, 0, validLen, refStd)
       );
     } else if (isFirst) {
-      // Emit non-overlapping head [0 .. STRIDE_SAMPLES)
       blobParts.push(
         encodeInterleavedPcm16Slice(
           rec.left,
@@ -530,11 +514,9 @@ async function assembleStemWavFromDisk(
           refStd
         )
       );
-      // Save 1s tail [STRIDE_SAMPLES .. SEGMENT_SAMPLES) for crossfade with next chunk
       prevTailL = rec.left.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
       prevTailR = rec.right.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
     } else {
-      // Linear crossfade of 1s overlap region with previous chunk's tail
       const overlapLen = Math.min(
         OVERLAP_SAMPLES,
         validLen,
@@ -558,7 +540,6 @@ async function assembleStemWavFromDisk(
       }
 
       if (isLast) {
-        // Emit remainder [overlapLen .. validLen)
         const remLen = validLen - overlapLen;
         if (remLen > 0) {
           blobParts.push(
@@ -574,7 +555,6 @@ async function assembleStemWavFromDisk(
         prevTailL = null;
         prevTailR = null;
       } else {
-        // Emit middle [overlapLen .. STRIDE_SAMPLES)
         const midLen = STRIDE_SAMPLES - overlapLen;
         if (midLen > 0) {
           blobParts.push(
@@ -587,13 +567,11 @@ async function assembleStemWavFromDisk(
             )
           );
         }
-        // Save new 1s tail [STRIDE_SAMPLES .. SEGMENT_SAMPLES)
         prevTailL = rec.left.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
         prevTailR = rec.right.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
       }
     }
 
-    // Release chunk reference immediately
     rec = null;
   }
 
@@ -602,86 +580,118 @@ async function assembleStemWavFromDisk(
   return wavBlob;
 }
 
-self.onmessage = async (evt: MessageEvent<SeparateSequentialMsg>) => {
+self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
   if (evt.data?.type !== "separate") return;
 
+  const {
+    filename,
+    totalSamples,
+    sampleRate,
+    numChunks,
+    refMean,
+    refStd,
+    startStemIdx,
+    startChunkIdx,
+    chunkMode,
+    initialMaxPercent,
+    ortWasmPath,
+    baseUrl,
+  } = evt.data;
+
+  let currentStemIdx = Math.max(0, startStemIdx);
+  let currentChunkIdx = Math.max(0, startChunkIdx);
+  let maxPercent = Math.max(2, Math.min(97, initialMaxPercent));
+  let didFailDuringInference = false;
+
+  const totalUnits = SEQUENTIAL_STEMS.length * numChunks;
+  const mapUnitsToPercent = (units: number): number => {
+    const frac = Math.min(1, units / Math.max(1, totalUnits));
+    return Math.min(97, Math.max(maxPercent, Math.round(20 + frac * 77)));
+  };
+
   try {
-    const {
-      totalSamples,
-      sampleRate,
-      numChunks,
-      refStd,
+    const session = await createSingleThreadSession(
       ortWasmPath,
       baseUrl,
-    } = evt.data;
-
-    // Load quantized ONNX model ONCE in single-thread low-RAM mode
-    await getOrCreateSession(ortWasmPath, baseUrl);
+      maxPercent
+    );
 
     const totalSec = totalSamples / sampleRate;
-    const totalUnits = SEQUENTIAL_STEMS.length * numChunks;
-    let completedUnits = 0;
     const sepStartMs = performance.now();
+    const initialCompletedUnits =
+      currentStemIdx * numChunks + Math.min(numChunks, currentChunkIdx);
+    let sessionProcessedUnits = 0;
 
     // Single reusable ONNX input buffer (2 * 343,980 floats = 2.75 MB total)
     const chunkBuf = new Float32Array(2 * SEGMENT_SAMPLES);
 
     // GOLDEN RULE: 1 STEM AT A TIME, 1 CHUNK AT A TIME (NEVER PARALLEL)
-    for (let stemIdx = 0; stemIdx < SEQUENTIAL_STEMS.length; stemIdx++) {
+    for (
+      let stemIdx = currentStemIdx;
+      stemIdx < SEQUENTIAL_STEMS.length;
+      stemIdx++
+    ) {
+      currentStemIdx = stemIdx;
       const stem = SEQUENTIAL_STEMS[stemIdx];
+      const firstChunk = stemIdx === startStemIdx ? currentChunkIdx : 0;
 
-      // Ensure output chunk store is clean before starting this stem
-      await clearOutputChunksStore();
+      // Only clear output_chunks when starting this stem from chunk 0 (preserve checkpoint chunks!)
+      if (firstChunk === 0) {
+        await clearOutputChunksStore();
+      }
 
-      for (let c = 0; c < numChunks; c++) {
+      for (let c = firstChunk; c < numChunks; c++) {
+        currentChunkIdx = c;
         let inputChunk = await loadInputChunkFromDisk(c);
         if (!inputChunk) {
-          throw new Error(`No se pudo leer el chunk ${c + 1}/${numChunks} desde disco.`);
+          throw new Error(`Missing input chunk ${c}`);
         }
 
         const chunkStart = inputChunk.start;
         const validLen = inputChunk.validLen;
-        const processedSec = Math.min(totalSec, (chunkStart + validLen) / sampleRate);
-
-        const prePct = Math.min(
-          99,
-          Math.max(1, Math.round((completedUnits / Math.max(1, totalUnits)) * 100))
+        const processedSec = Math.min(
+          totalSec,
+          (chunkStart + validLen) / sampleRate
         );
-        const preElapsed = (performance.now() - sepStartMs) / 1000;
-        const preEta =
-          completedUnits > 0
+
+        const completedBefore = stemIdx * numChunks + c;
+        maxPercent = mapUnitsToPercent(completedBefore);
+
+        const elapsedSec = (performance.now() - sepStartMs) / 1000;
+        const remainingUnits = Math.max(1, totalUnits - completedBefore);
+        const eta =
+          sessionProcessedUnits > 0
             ? Math.max(
                 1,
-                Math.round((preElapsed / completedUnits) * (totalUnits - completedUnits))
+                Math.round((elapsedSec / sessionProcessedUnits) * remainingUnits)
               )
-            : Math.max(10, Math.round(totalUnits * 12));
+            : Math.max(10, Math.round(remainingUnits * 12));
 
         postProgress({
           phase: "separating",
-          percent: prePct,
-          message: `Pista ${stemIdx + 1}/5 - ${stem.label} - Chunk ${c + 1}/${numChunks} - ${formatClock(processedSec)} / ${formatClock(totalSec)}`,
-          etaSeconds: preEta,
+          percent: maxPercent,
+          message: buildWorkingStatusMessage(
+            stemIdx,
+            stem.label,
+            processedSec,
+            totalSec
+          ),
+          etaSeconds: eta,
           downloadingModel: false,
+          paused: false,
         });
 
-        let stemChunk = await inferChunkWith5sFallback(
-          ortWasmPath,
-          baseUrl,
+        didFailDuringInference = true;
+        let stemChunk = await inferChunkAdaptive(
+          session,
           chunkBuf,
           inputChunk.left,
           inputChunk.right,
           validLen,
           stem,
-          () => {
-            postProgress({
-              phase: "separating",
-              percent: prePct,
-              message: `Pista ${stemIdx + 1}/5 - ${stem.label} - Chunk ${c + 1}/${numChunks} - Reintentando en bloques de 5s...`,
-              etaSeconds: preEta,
-              downloadingModel: false,
-            });
-          }
+          chunkMode
         );
+        didFailDuringInference = false;
 
         // Save this single stem chunk to IndexedDB disk
         await saveStemChunkToDisk(stem.id, c, {
@@ -691,58 +701,59 @@ self.onmessage = async (evt: MessageEvent<SeparateSequentialMsg>) => {
           right: stemChunk.right,
         });
 
-        // Release ALL chunk references and wait 50ms for browser GC
+        // Release ALL chunk references immediately
         inputChunk = null;
         stemChunk = null as unknown as { left: Float32Array; right: Float32Array };
+
+        sessionProcessedUnits++;
+        const completedAfter = stemIdx * numChunks + (c + 1);
+        maxPercent = mapUnitsToPercent(completedAfter);
+
+        // Save exact checkpoint to IndexedDB BEFORE GC pause
+        await saveCheckpointToDisk({
+          filename,
+          totalSamples,
+          sampleRate,
+          numChunks,
+          refMean,
+          refStd,
+          stemIdx,
+          chunkIdx: c + 1,
+          chunkMode,
+          maxPercent,
+          updatedAt: Date.now(),
+        });
+
+        // Wait 50ms for browser GC to reclaim memory
         await sleep(GC_PAUSE_MS);
 
-        completedUnits++;
-        const postPct = Math.min(
-          99,
-          Math.max(1, Math.round((completedUnits / Math.max(1, totalUnits)) * 100))
-        );
         const postElapsed = (performance.now() - sepStartMs) / 1000;
+        const postRemaining = Math.max(0, totalUnits - completedAfter);
         const postEta =
-          completedUnits < totalUnits
+          postRemaining > 0 && sessionProcessedUnits > 0
             ? Math.max(
                 1,
-                Math.round((postElapsed / completedUnits) * (totalUnits - completedUnits))
+                Math.round((postElapsed / sessionProcessedUnits) * postRemaining)
               )
             : 2;
 
         postProgress({
           phase: "separating",
-          percent: postPct,
-          message: `Pista ${stemIdx + 1}/5 - ${stem.label} - Chunk ${c + 1}/${numChunks} - ${formatClock(processedSec)} / ${formatClock(totalSec)}`,
+          percent: maxPercent,
+          message: buildWorkingStatusMessage(
+            stemIdx,
+            stem.label,
+            processedSec,
+            totalSec
+          ),
           etaSeconds: postEta,
           downloadingModel: false,
+          paused: false,
         });
       }
 
-      // Finished all chunks for this 1 stem -> assemble WAV from disk, save to IndexedDB, free temp chunks
-      const stemDonePct = Math.min(
-        99,
-        Math.max(1, Math.round((completedUnits / Math.max(1, totalUnits)) * 100))
-      );
-      const stemDoneElapsed = (performance.now() - sepStartMs) / 1000;
-      const stemDoneEta =
-        completedUnits < totalUnits
-          ? Math.max(
-              1,
-              Math.round(
-                (stemDoneElapsed / Math.max(1, completedUnits)) *
-                  (totalUnits - completedUnits)
-              )
-            )
-          : 1;
-      postProgress({
-        phase: "separating",
-        percent: stemDonePct,
-        message: `Pista ${stemIdx + 1}/5 - ${stem.label} - Uniendo chunks desde disco y guardando WAV...`,
-        etaSeconds: stemDoneEta,
-        downloadingModel: false,
-      });
-
+      // Assemble finished stem WAV sequentially from IndexedDB disk chunks
+      currentChunkIdx = numChunks;
       let wavBlob: Blob | null = await assembleStemWavFromDisk(
         stem.id,
         numChunks,
@@ -753,32 +764,77 @@ self.onmessage = async (evt: MessageEvent<SeparateSequentialMsg>) => {
       await saveStemWavBlobToDisk(stem.id, wavBlob);
       wavBlob = null;
 
-      // Clear temporary chunks for this stem and wait 50ms before next stem
+      // Clear temporary chunks for this stem and advance checkpoint to next stem
       await clearOutputChunksStore();
+      const nextStemIdx = stemIdx + 1;
+      maxPercent = mapUnitsToPercent(nextStemIdx * numChunks);
+      await saveCheckpointToDisk({
+        filename,
+        totalSamples,
+        sampleRate,
+        numChunks,
+        refMean,
+        refStd,
+        stemIdx: nextStemIdx,
+        chunkIdx: 0,
+        chunkMode,
+        maxPercent,
+        updatedAt: Date.now(),
+      });
+
+      currentStemIdx = nextStemIdx;
+      currentChunkIdx = 0;
       await sleep(GC_PAUSE_MS);
     }
 
-    const elapsedSeconds =
-      Math.round(((performance.now() - sepStartMs) / 1000) * 10) / 10;
+    // Release ONNX session cleanly so WASM memory returns to OS
+    if (cachedSession) {
+      try {
+        await cachedSession.release();
+      } catch {
+        // ignore
+      }
+      cachedSession = null;
+    }
 
-    // Release ONNX session cleanly when finished so WASM heap returns to OS
-    await releaseSession();
-
+    void initialCompletedUnits;
     self.postMessage({
       type: "done",
       sampleRate,
-      elapsedSeconds,
+      maxPercent,
     });
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err);
-    let friendly = rawMsg;
-    if (/failed to fetch|networkerror/i.test(rawMsg)) {
-      friendly =
-        "No se pudo descargar el modelo de IA (~130 MB). Verificá tu conexión a internet la primera vez (luego funciona 100% offline).";
-    } else if (/aborted|memory|oom|alloc/i.test(rawMsg)) {
-      friendly =
-        "El procesamiento se interrumpió temporalmente. Probá cerrar otras pestañas y volver a iniciar el Modo Secuencial.";
+  } catch {
+    // NEVER abort with a fatal error!
+    // Step down chunk size (8s -> 5s -> 3s) if inference failed, persist checkpoint,
+    // and let the orchestrator terminate this worker, wait 3s, and respawn cleanly.
+    const nextMode: ChunkBlockMode = didFailDuringInference
+      ? stepDownChunkMode(chunkMode)
+      : chunkMode;
+
+    try {
+      await saveCheckpointToDisk({
+        filename,
+        totalSamples,
+        sampleRate,
+        numChunks,
+        refMean,
+        refStd,
+        stemIdx: currentStemIdx,
+        chunkIdx: currentChunkIdx,
+        chunkMode: nextMode,
+        maxPercent,
+        updatedAt: Date.now(),
+      });
+    } catch {
+      // ignore IndexedDB error during recovery
     }
-    self.postMessage({ type: "error", error: friendly });
+
+    self.postMessage({
+      type: "paused_recover",
+      stemIdx: currentStemIdx,
+      chunkIdx: currentChunkIdx,
+      nextChunkMode: nextMode,
+      maxPercent,
+    });
   }
 };

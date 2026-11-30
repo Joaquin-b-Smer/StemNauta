@@ -1,4 +1,13 @@
-import { Clock, Cpu, Download, Layers, Loader2, ShieldCheck, X } from "lucide-react";
+import {
+  Clock,
+  Cpu,
+  Download,
+  Layers,
+  Loader2,
+  PauseCircle,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,18 +28,23 @@ export function SeparationPanel({
   device,
   onCancel,
 }: SeparationPanelProps) {
-  const pct = Math.max(0, Math.min(100, Math.round(progress.percent)));
+  const pct = Math.max(1, Math.min(100, Math.round(progress.percent)));
   const isPhase1 = progress.phase === "downloading" || progress.downloadingModel;
-  const phaseLabel = isPhase1
-    ? "Fase 1 de 2 • Descargando modelo de IA"
-    : "Fase 2 de 2 • Modo Secuencial (1 pista por vez en tu computadora)";
+  const isPaused = Boolean(progress.paused);
+  const phaseLabel = isPaused
+    ? "Pausa automática de memoria • Reanudando solo"
+    : isPhase1
+      ? "Fase 1 de 2 • Descargando modelo de IA"
+      : "Fase 2 de 2 • Modo Secuencial (1 pista por vez)";
 
   return (
     <Card className="mx-auto max-w-3xl animate-fade-up p-6 sm:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex items-center gap-3.5">
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FACC15]/15 text-[#CA8A04] ring-1 ring-[#FACC15]/30 dark:text-[#FACC15]">
-            {isPhase1 ? (
+            {isPaused ? (
+              <PauseCircle className="h-6 w-6 animate-pulse" />
+            ) : isPhase1 ? (
               <Download className="h-6 w-6 animate-bounce" />
             ) : (
               <Loader2 className="h-6 w-6 animate-spin" />
@@ -39,9 +53,11 @@ export function SeparationPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-extrabold tracking-tight text-foreground">
-                {isPhase1
-                  ? `Descargando modelo de IA... ${pct}%`
-                  : `Separando tu canción... ${pct}%`}
+                {isPaused
+                  ? `Pausado un momento... ${pct}%`
+                  : isPhase1
+                    ? `Descargando modelo de IA... ${pct}%`
+                    : `Separando... ${pct}%`}
               </h2>
               <Badge variant="beta" className="text-[11px]">
                 5 pistas + Click
@@ -74,12 +90,28 @@ export function SeparationPanel({
         </div>
       </div>
 
-      {/* Always-visible Sequential Mode Notice */}
-      <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-[#FACC15]/35 bg-[#FACC15]/10 px-4 py-3 text-xs leading-relaxed text-foreground">
-        <Layers className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+      {/* Always-visible Sequential Auto-Resume Banner */}
+      <div
+        className={`mt-5 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs leading-relaxed ${
+          isPaused
+            ? "border-amber-500/45 bg-amber-500/15 text-foreground"
+            : "border-[#FACC15]/35 bg-[#FACC15]/10 text-foreground"
+        }`}
+      >
+        {isPaused ? (
+          <PauseCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+        ) : (
+          <Layers className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+        )}
         <span>
-          <strong>Modo Secuencial activado</strong> - Procesando de a una pista a la vez
-          para que funcione en cualquier PC. Va a tardar más, pero va a terminar.
+          {isPaused ? (
+            <strong>{progress.message}</strong>
+          ) : (
+            <>
+              <strong>Modo Secuencial:</strong> de a una pista a la vez para que funcione
+              en cualquier PC. Si se pausa, continúa solo. No cierres esta pestaña.
+            </>
+          )}
         </span>
       </div>
 
@@ -92,7 +124,7 @@ export function SeparationPanel({
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
           }`}
         >
-          1. Modelo de IA {isPhase1 ? `(${pct}%)` : "Listo"}
+          1. Modelo de IA {isPhase1 ? "Descargando..." : "Listo"}
         </div>
         <div
           className={`rounded-xl border px-3 py-2 font-semibold ${
@@ -105,11 +137,15 @@ export function SeparationPanel({
         </div>
       </div>
 
-      {/* Progress Bar */}
+      {/* Monotonic Progress Bar (never resets to 0) */}
       <div className="mt-5 space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
-          <span className="tabular-nums text-foreground">{progress.message}</span>
-          <span className="tabular-nums text-[#CA8A04] dark:text-[#FACC15]">{pct}%</span>
+        <div className="flex items-start justify-between gap-3 text-xs font-semibold">
+          <span className="leading-relaxed tabular-nums text-foreground">
+            {progress.message}
+          </span>
+          <span className="shrink-0 tabular-nums text-[#CA8A04] dark:text-[#FACC15]">
+            {pct}%
+          </span>
         </div>
 
         <div className="h-3 w-full overflow-hidden rounded-full border border-border bg-secondary">
@@ -124,7 +160,7 @@ export function SeparationPanel({
             <Clock className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
             Tiempo estimado restante:{" "}
             <strong className="text-foreground">
-              {formatEta(progress.etaSeconds)}
+              {isPaused ? "Reanudando automáticamente..." : formatEta(progress.etaSeconds)}
             </strong>
           </span>
 

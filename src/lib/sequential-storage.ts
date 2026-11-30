@@ -1,14 +1,41 @@
 /**
- * IndexedDB disk-backed temporary chunk & stem WAV store for ultra-low-RAM
- * sequential processing. Ensures we NEVER accumulate chunks or multiple stems
- * in JavaScript RAM at the same time.
+ * IndexedDB disk-backed temporary chunk, checkpoint & stem WAV store for
+ * ultra-low-RAM sequential processing with automatic self-healing resume.
+ *
+ * Ensures we NEVER accumulate chunks or multiple stems in RAM simultaneously,
+ * and preserves exact chunk-level checkpoints across automatic worker restarts.
  */
 
 const WORK_DB_NAME = "stemnauta-sequential-work";
-const WORK_DB_VERSION = 1;
+const WORK_DB_VERSION = 2;
 const STORE_INPUT = "input_chunks";
 const STORE_OUTPUT = "output_chunks";
 const STORE_WAVS = "stem_wavs";
+const STORE_CHECKPOINTS = "checkpoints";
+const ACTIVE_CHECKPOINT_KEY = "active_job";
+
+export type ChunkBlockMode = "8s" | "5s" | "3s";
+
+export interface SequentialCheckpoint {
+  filename: string;
+  totalSamples: number;
+  sampleRate: number;
+  numChunks: number;
+  refMean: number;
+  refStd: number;
+  stemIdx: number;
+  chunkIdx: number;
+  chunkMode: ChunkBlockMode;
+  maxPercent: number;
+  updatedAt: number;
+}
+
+export interface StoredChunkRecord {
+  start: number;
+  validLen: number;
+  left: Float32Array;
+  right: Float32Array;
+}
 
 function openWorkDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -28,9 +55,13 @@ function openWorkDb(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(STORE_WAVS)) {
         db.createObjectStore(STORE_WAVS);
       }
+      if (!db.objectStoreNames.contains(STORE_CHECKPOINTS)) {
+        db.createObjectStore(STORE_CHECKPOINTS);
+      }
     };
     req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error("Error abriendo almacenamiento local."));
+    req.onerror = () =>
+      reject(req.error ?? new Error("Error abriendo almacenamiento local."));
   });
 }
 
@@ -47,7 +78,7 @@ function idbPut(storeName: string, key: string, value: unknown): Promise<void> {
         tx.onerror = () => {
           const err = tx.error;
           db.close();
-          reject(err ?? new Error("Error guardando chunk en disco."));
+          reject(err ?? new Error("Error guardando datos en disco."));
         };
       })
   );
@@ -66,7 +97,7 @@ function idbGet<T>(storeName: string, key: string): Promise<T | null> {
         req.onerror = () => {
           const err = req.error;
           db.close();
-          reject(err ?? new Error("Error leyendo chunk desde disco."));
+          reject(err ?? new Error("Error leyendo datos desde disco."));
         };
       })
   );
@@ -90,18 +121,12 @@ function idbClearStore(storeName: string): Promise<void> {
   );
 }
 
-export interface StoredChunkRecord {
-  start: number;
-  validLen: number;
-  left: Float32Array;
-  right: Float32Array;
-}
-
 export async function clearAllSequentialWork(): Promise<void> {
   try {
     await idbClearStore(STORE_INPUT);
     await idbClearStore(STORE_OUTPUT);
     await idbClearStore(STORE_WAVS);
+    await idbClearStore(STORE_CHECKPOINTS);
   } catch {
     // ignore cleanup failures
   }
@@ -118,6 +143,31 @@ export async function clearInputChunksStore(): Promise<void> {
 export async function clearOutputChunksStore(): Promise<void> {
   try {
     await idbClearStore(STORE_OUTPUT);
+  } catch {
+    // ignore
+  }
+}
+
+export async function saveCheckpointToDisk(
+  checkpoint: SequentialCheckpoint
+): Promise<void> {
+  await idbPut(STORE_CHECKPOINTS, ACTIVE_CHECKPOINT_KEY, checkpoint);
+}
+
+export async function loadCheckpointFromDisk(): Promise<SequentialCheckpoint | null> {
+  try {
+    return await idbGet<SequentialCheckpoint>(
+      STORE_CHECKPOINTS,
+      ACTIVE_CHECKPOINT_KEY
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function clearCheckpointFromDisk(): Promise<void> {
+  try {
+    await idbClearStore(STORE_CHECKPOINTS);
   } catch {
     // ignore
   }

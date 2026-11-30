@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cpu,
   Disc3,
+  Download,
   HardDrive,
   Loader2,
   Lock,
@@ -1052,9 +1053,8 @@ export function App() {
                       <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-2.5 text-[11px] text-foreground/90">
                         <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
                         <span>
-                          <strong>Modo Secuencial activado</strong> - Procesando de a una pista
-                          a la vez para que funcione en cualquier PC. Va a tardar más, pero va
-                          a terminar.
+                          <strong>Modo Secuencial:</strong> de a una pista a la vez para que
+                          funcione en cualquier PC. Si se pausa, continúa solo hasta terminar.
                         </span>
                       </div>
                     )}
@@ -1189,16 +1189,38 @@ export function App() {
                 </Badge>
               </div>
 
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={handleResetToUpload}
-                className="border-[#FACC15]/40 hover:border-[#FACC15] hover:bg-[#FACC15]/10"
-              >
-                <PlusCircle className="h-4 w-4 text-[#CA8A04] dark:text-[#FACC15]" />
-                Cargar otra canción
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={exportingKind !== null}
+                  onClick={() => void handleExport("stems")}
+                  className="font-extrabold"
+                >
+                  {exportingKind === "stems" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Armando ZIP...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" />
+                      ¡Listo! Descargar ZIP
+                    </>
+                  )}
+                </Button>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleResetToUpload}
+                  className="border-[#FACC15]/40 hover:border-[#FACC15] hover:bg-[#FACC15]/10"
+                >
+                  <PlusCircle className="h-4 w-4 text-[#CA8A04] dark:text-[#FACC15]" />
+                  Cargar otra canción
+                </Button>
+              </div>
             </div>
 
             <TransportBar
