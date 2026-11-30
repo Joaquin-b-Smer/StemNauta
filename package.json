@@ -10,6 +10,7 @@
     "dev": "concurrently -k \"npm run dev:backend\" \"npm run dev:web\"",
     "start": "npm run build:web && npm run dev:backend",
     "build:web": "tsc && vite build",
+    "build": "npm run build:web",
     "dev:electron": "concurrently -k \"npm run dev:backend\" \"npm run dev:web\" \"wait-on http://127.0.0.1:5173 http://127.0.0.1:8765/api/health && cross-env STEMNAUTA_DEV=1 electron .\"",
     "start:electron": "npm run build:web && electron .",
     "dist:win": "npm run build:web && electron-builder --win",
