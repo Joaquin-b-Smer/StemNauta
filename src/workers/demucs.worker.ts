@@ -41,9 +41,11 @@ const SEGMENT_SAMPLES = 343980; // Exact HTDemucs ~7.8s segment @ 44.1 kHz
 const OVERLAP_SAMPLES = 44100; // 1.0s smooth linear crossfade overlap
 const STRIDE_SAMPLES = SEGMENT_SAMPLES - OVERLAP_SAMPLES; // 299,880 samples (~6.8s)
 
-const ORT_WEBGPU_CDN_BASE =
+const ORT_CDN_BASE =
   "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
-const ORT_WEBGPU_CDN_MJS = `${ORT_WEBGPU_CDN_BASE}ort.webgpu.min.mjs`;
+const ORT_JSPI_CDN_MJS = `${ORT_CDN_BASE}ort.jspi.min.mjs`;
+const ORT_WEBGPU_CDN_MJS = `${ORT_CDN_BASE}ort.webgpu.min.mjs`;
+const ORT_WASM_CDN_MJS = `${ORT_CDN_BASE}ort.wasm.min.mjs`;
 
 type ComputeBackend = "webgpu" | "wasm";
 type StemKey = "vocals" | "drums" | "bass" | "guitar" | "other";
@@ -304,31 +306,15 @@ async function loadOrDownloadModelBytes(
   return inflateModelIfGzipped(downloaded);
 }
 
-async function loadWebGpuOrt(ortWasmPath: string): Promise<OrtModule> {
+async function loadWebGpuOrt(): Promise<OrtModule> {
   const hasJspi =
     typeof WebAssembly === "object" &&
     typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending ===
       "function";
 
-  if (hasJspi) {
-    const ortJspi = (await import(
-      "onnxruntime-web/jspi"
-    )) as unknown as OrtModule;
-    ortJspi.env.wasm.wasmPaths = {
-      wasm: new URL("ort-wasm-simd-threaded.jspi.wasm", ortWasmPath).href,
-    };
-    ortJspi.env.wasm.numThreads = 1;
-    ortJspi.env.wasm.proxy = false;
-    ortJspi.env.wasm.simd = true;
-    (ortJspi.env.wasm as unknown as { initTimeout?: number }).initTimeout = 0;
-    return ortJspi;
-  }
-
-  // Non-JSPI Chrome with working WebGPU -> official asyncify WebGPU build from jsDelivr
-  const ortGpu = (await import(
-    /* @vite-ignore */ ORT_WEBGPU_CDN_MJS
-  )) as unknown as OrtModule;
-  ortGpu.env.wasm.wasmPaths = ORT_WEBGPU_CDN_BASE;
+  const moduleUrl = hasJspi ? ORT_JSPI_CDN_MJS : ORT_WEBGPU_CDN_MJS;
+  const ortGpu = (await import(/* @vite-ignore */ moduleUrl)) as unknown as OrtModule;
+  ortGpu.env.wasm.wasmPaths = ORT_CDN_BASE;
   ortGpu.env.wasm.numThreads = 1;
   ortGpu.env.wasm.proxy = false;
   ortGpu.env.wasm.simd = true;
@@ -337,7 +323,6 @@ async function loadWebGpuOrt(ortWasmPath: string): Promise<OrtModule> {
 }
 
 async function createWasmMultithreadSession(
-  ortWasmPath: string,
   baseUrl: string
 ): Promise<{
   ort: OrtModule;
@@ -370,17 +355,10 @@ async function createWasmMultithreadSession(
   });
 
   const ortWasm = (await import(
-    "onnxruntime-web/wasm"
+    /* @vite-ignore */ ORT_WASM_CDN_MJS
   )) as unknown as OrtModule;
 
-  // When multithreaded, ORT needs the directory prefix so pthread workers locate .mjs + .wasm
-  if (numThreads > 1) {
-    ortWasm.env.wasm.wasmPaths = ortWasmPath;
-  } else {
-    ortWasm.env.wasm.wasmPaths = {
-      wasm: new URL("ort-wasm-simd-threaded.wasm", ortWasmPath).href,
-    };
-  }
+  ortWasm.env.wasm.wasmPaths = ORT_CDN_BASE;
   ortWasm.env.wasm.numThreads = numThreads;
   ortWasm.env.wasm.proxy = false;
   ortWasm.env.wasm.simd = true;
@@ -414,7 +392,6 @@ async function createWasmMultithreadSession(
 
 async function getOrCreateHybridSession(
   preferredMode: "auto" | "cpu",
-  ortWasmPath: string,
   baseUrl: string
 ): Promise<{
   ort: OrtModule;
@@ -471,9 +448,8 @@ async function getOrCreateHybridSession(
           downloadingModel: false,
         });
 
-        const ortGpu = await loadWebGpuOrt(ortWasmPath);
+        const ortGpu = await loadWebGpuOrt();
         // CRITICAL: model is ALREADY optimized before FP16 -> use graphOptimizationLevel: "disabled"
-        // (gives ~1.4s WebGPU session build and prevents FP16 constant-folding NaN!)
         const session = await ortGpu.InferenceSession.create(modelBytes, {
           executionProviders: ["webgpu"],
           graphOptimizationLevel: "disabled",
@@ -503,7 +479,7 @@ async function getOrCreateHybridSession(
   }
 
   // 2) Multithreaded CPU WASM fallback (or explicit CPU mode)
-  return createWasmMultithreadSession(ortWasmPath, baseUrl);
+  return createWasmMultithreadSession(baseUrl);
 }
 
 /**
@@ -769,7 +745,7 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
   if (evt.data?.type !== "separate") return;
 
   try {
-    const { left, right, preferredMode, ortWasmPath, baseUrl } = evt.data;
+    const { left, right, preferredMode, baseUrl } = evt.data;
     const totalSamples = left.length;
 
     // CPU: compute PyTorch Demucs global normalization stats
@@ -786,11 +762,7 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
     const refStd = Math.sqrt(varSum / Math.max(1, totalSamples)) + 1e-8;
 
     const sepStartMs = performance.now();
-    let sessionInfo = await getOrCreateHybridSession(
-      preferredMode,
-      ortWasmPath,
-      baseUrl
-    );
+    let sessionInfo = await getOrCreateHybridSession(preferredMode, baseUrl);
 
     let stemWavBlobs: Record<StemKey, Blob>;
     try {
@@ -820,7 +792,7 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
         cachedSession = null;
         cachedBackend = null;
 
-        sessionInfo = await createWasmMultithreadSession(ortWasmPath, baseUrl);
+        sessionInfo = await createWasmMultithreadSession(baseUrl);
         stemWavBlobs = await runFullSeparationPass(
           sessionInfo.ort,
           sessionInfo.session,
