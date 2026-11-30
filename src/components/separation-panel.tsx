@@ -36,8 +36,12 @@ export function SeparationPanel({
     progress.backend === "webgpu" ||
     (progress.backend === undefined && Boolean(device?.is_gpu));
 
+  const adapterLabel = progress.adapterName?.trim() || null;
+
   const engineBadgeText = isGpu
-    ? "WebGPU (GPU FP16)"
+    ? adapterLabel
+      ? `WebGPU detectado - Usando tu GPU (${adapterLabel})`
+      : "WebGPU detectado - Usando tu GPU"
     : "Modo Compatible (CPU) - Más lento";
 
   const phaseLabel = isPaused
@@ -105,8 +109,16 @@ export function SeparationPanel({
         </div>
       </div>
 
-      {/* Fallback Notice if PC doesn't have WebGPU */}
-      {!isGpu && (
+      {/* Top GPU Detected Banner or CPU Fallback Notice */}
+      {isGpu ? (
+        <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+          <Zap className="h-4 w-4 shrink-0 text-[#FACC15]" />
+          <span>
+            WebGPU detectado - Usando tu GPU
+            {adapterLabel ? ` (${adapterLabel})` : ""}
+          </span>
+        </div>
+      ) : (
         <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-secondary/60 px-4 py-2.5 text-xs font-semibold text-foreground/90">
           <Cpu className="h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
           <span>

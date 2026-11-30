@@ -1055,9 +1055,13 @@ export function App() {
                         <span>
                           {capabilities.webgpuSupported ? (
                             <>
-                              <strong>WebGPU (GPU FP16) listo • Calidad Media:</strong>{" "}
-                              procesa las 5 pistas en 22050Hz con tu GPU y exporta WAV en
-                              44100Hz. Si se pausa, continúa solo.
+                              <strong>
+                                WebGPU detectado - Usando tu GPU
+                                {capabilities.adapterName
+                                  ? ` (${capabilities.adapterName})`
+                                  : ""}
+                              </strong>{" "}
+                              • Calidad Media (22050Hz → WAV 44100Hz) • 5 pistas secuenciales.
                             </>
                           ) : (
                             <>

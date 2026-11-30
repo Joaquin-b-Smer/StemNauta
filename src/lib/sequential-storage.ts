@@ -32,9 +32,11 @@ export interface SequentialCheckpoint {
   numChunks: number;
   refMean: number;
   refStd: number;
-  /** Active compute engine: "webgpu" first, auto-falls back to "wasm" */
+  /** Active compute engine: "webgpu" whenever requestAdapter() != null, else "wasm" */
   backend: ComputeBackend;
-  /** True if we fell back from WebGPU to WASM CPU */
+  /** Detected GPU adapter name when WebGPU is available */
+  adapterName: string | null;
+  /** True only when navigator.gpu / requestAdapter() returned null */
   fellBackToWasm: boolean;
   stemIdx: number;
   chunkIdx: number;

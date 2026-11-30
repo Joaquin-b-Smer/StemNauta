@@ -1,12 +1,12 @@
 /**
  * 100% Client-Side Browser Audio Stem Separation Pipeline (`separateInBrowser`):
- * - Engine: WebGPU (FP16) FIRST with automatic silent fallback to WASM CPU.
+ * - Pure WebGPU detection:
+ *     if (navigator.gpu) { const adapter = await navigator.gpu.requestAdapter(); if (adapter) -> WebGPU }
+ * - Forces `executionProviders: ['webgpu']` whenever `adapter != null` (NO JSPI gate,
+ *   NO premature timeout, NO fallback to CPU WASM unless `requestAdapter()` returns null).
  * - Quality: Medium (22,050 Hz processing -> 2x cubic upsample to 44,100 Hz WAV export).
  * - Stems: 5 fixed stems sequentially (1 stem x 1 chunk at a time, 1s overlap).
- *   * WebGPU chunks: 20s (fallback ladder: 20s -> 10s -> 5s -> 2s MONO -> silence)
- *   * WASM chunks:   8s  (fallback ladder:  8s ->  5s -> 2s -> 2s MONO -> silence)
- * - Unlimited anti-loop self-healing resume from IndexedDB checkpoints + Wake Lock.
- * - ZERO Promise.all, ZERO backend servers, 100% static for Cloudflare Pages.
+ * - Anti-loop self-healing resume from IndexedDB checkpoints + Wake Lock.
  */
 
 import type {
@@ -68,55 +68,84 @@ function halveChunkDuration(sec: ChunkDurationSec): ChunkDurationSec {
 
 function buildChunkDetail(
   backend: ComputeBackend,
+  adapterName: string | null,
   globalChunk: number,
   totalChunks: number,
   attemptNum: number,
   durationSec: ChunkDurationSec,
   mono: boolean
 ): string {
-  const engineTag = backend === "webgpu" ? "WebGPU FP16" : "Modo Compatible (CPU)";
+  const engineTag =
+    backend === "webgpu"
+      ? adapterName
+        ? `WebGPU (${adapterName})`
+        : "WebGPU FP16"
+      : "Modo Compatible (CPU)";
   const modeSuffix = mono ? " (MONO)" : "";
   return `${engineTag} • Chunk ${globalChunk}/${totalChunks} - Intento ${Math.min(5, Math.max(1, attemptNum))}/5 - Tamaño actual: ${durationSec} seg${modeSuffix} - Si falla 5 veces, se salta ese pedacito y sigue`;
 }
 
+interface GPUAdapterInfoLike {
+  description?: string;
+  device?: string;
+  vendor?: string;
+  architecture?: string;
+}
+
+interface GPUAdapterLike {
+  info?: GPUAdapterInfoLike;
+  requestAdapterInfo?: () => Promise<GPUAdapterInfoLike>;
+}
+
 interface NavigatorGpuLike {
   gpu?: {
-    requestAdapter(opts?: { powerPreference?: string }): Promise<{
-      features?: { has(name: string): boolean };
-    } | null>;
+    requestAdapter: () => Promise<GPUAdapterLike | null>;
   };
 }
 
-async function detectWebGpuSupport(): Promise<{
-  available: boolean;
-  fp16: boolean;
-}> {
+async function readAdapterName(adapter: GPUAdapterLike): Promise<string> {
   try {
-    const hasJspi =
-      typeof WebAssembly === "object" &&
-      typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending ===
-        "function";
-    if (!hasJspi) return { available: false, fp16: false };
-
-    const nav = navigator as unknown as NavigatorGpuLike;
-    if (!nav?.gpu) return { available: false, fp16: false };
-
-    const adapter = await nav.gpu.requestAdapter({
-      powerPreference: "high-performance",
-    });
-    if (!adapter) return { available: false, fp16: false };
-
-    const fp16 = Boolean(adapter.features?.has("shader-f16"));
-    return { available: true, fp16 };
+    const info = adapter.info ?? (await adapter.requestAdapterInfo?.());
+    if (info) {
+      const desc = typeof info.description === "string" ? info.description.trim() : "";
+      if (desc) return desc;
+      const dev = typeof info.device === "string" ? info.device.trim() : "";
+      const vendor = typeof info.vendor === "string" ? info.vendor.trim() : "";
+      const arch = typeof info.architecture === "string" ? info.architecture.trim() : "";
+      const combined = [vendor, dev || arch].filter(Boolean).join(" ").trim();
+      if (combined) return combined;
+    }
   } catch {
-    return { available: false, fp16: false };
+    // ignore
   }
+  return "GPU WebGPU";
+}
+
+/**
+ * Pure WebGPU check — NO other check, NO JSPI gate, NO timeout:
+ *   if (navigator.gpu) { const adapter = await navigator.gpu.requestAdapter(); if (adapter) ... }
+ */
+async function detectWebGpuAdapter(): Promise<{
+  available: boolean;
+  adapterName: string | null;
+}> {
+  if (typeof navigator !== "undefined") {
+    const nav = navigator as unknown as NavigatorGpuLike;
+    if (nav.gpu) {
+      const adapter = await nav.gpu.requestAdapter();
+      if (adapter) {
+        const adapterName = await readAdapterName(adapter);
+        return { available: true, adapterName };
+      }
+    }
+  }
+  return { available: false, adapterName: null };
 }
 
 export interface BrowserCapabilities {
   wasmSupported: boolean;
   webgpuSupported: boolean;
-  webgpuFp16: boolean;
+  adapterName: string | null;
   multithreadingSupported: boolean;
   isMobile: boolean;
   cpuCores: number;
@@ -131,6 +160,7 @@ export interface SeparationProgressEvent {
   message: string;
   chunkDetail?: string;
   backend?: ComputeBackend;
+  adapterName?: string | null;
   backendNotice?: string;
   etaSeconds: number | null;
   downloadingModel: boolean;
@@ -153,7 +183,7 @@ export interface BrowserSeparationResult {
 
 export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
   const wasmSupported = typeof WebAssembly === "object";
-  const gpu = await detectWebGpuSupport();
+  const gpu = await detectWebGpuAdapter();
   const isMobile =
     typeof navigator !== "undefined" &&
     /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
@@ -164,21 +194,21 @@ export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
   const deviceInfo: DeviceInfo = gpu.available
     ? {
         device: "webgpu",
-        label: gpu.fp16
-          ? "WebGPU (GPU FP16 • Calidad Media)"
-          : "WebGPU (GPU • Calidad Media)",
+        label: gpu.adapterName
+          ? `WebGPU detectado - Usando tu GPU (${gpu.adapterName})`
+          : "WebGPU detectado - Usando tu GPU",
         is_gpu: true,
       }
     : {
         device: "cpu",
-        label: "Modo Compatible (CPU • Calidad Media)",
+        label: "Modo Compatible (CPU)",
         is_gpu: false,
       };
 
   return {
     wasmSupported,
     webgpuSupported: gpu.available,
-    webgpuFp16: gpu.fp16,
+    adapterName: gpu.adapterName,
     multithreadingSupported: false,
     isMobile,
     cpuCores,
@@ -188,10 +218,7 @@ export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
   };
 }
 
-/**
- * Decode MP3/WAV/FLAC/M4A directly to 22,050 Hz stereo (Calidad Media)
- * — halves RAM usage and doubles chunk processing throughput!
- */
+/** Decode MP3/WAV/FLAC/M4A directly to 22,050 Hz stereo (Calidad Media). */
 export async function decodeAudioFileToStereo22k(
   file: File
 ): Promise<StereoAudio> {
@@ -274,6 +301,7 @@ type WorkerAttemptOutcome =
   | {
       status: "done";
       backend: ComputeBackend;
+      adapterName: string | null;
       fellBackToWasm: boolean;
       maxPercent: number;
     }
@@ -281,6 +309,7 @@ type WorkerAttemptOutcome =
       status: "paused_recover";
       handledByWorker: boolean;
       backend?: ComputeBackend;
+      adapterName?: string | null;
       fellBackToWasm?: boolean;
       stemIdx?: number;
       chunkIdx?: number;
@@ -315,9 +344,10 @@ export async function separateInBrowser(
 
   const wakeLock = await acquireScreenWakeLock();
 
-  // Detect WebGPU first; fall back cleanly to WASM CPU if unavailable
-  const gpuCaps = await detectWebGpuSupport();
+  // EXACT CHECK: navigator.gpu + await navigator.gpu.requestAdapter()
+  const gpuCaps = await detectWebGpuAdapter();
   const initialBackend: ComputeBackend = gpuCaps.available ? "webgpu" : "wasm";
+  const initialAdapterName: string | null = gpuCaps.adapterName;
   const initialFellBack = !gpuCaps.available;
   const initialNotice = initialFellBack
     ? "Tu PC no tiene WebGPU, usando Modo Compatible"
@@ -348,9 +378,10 @@ export async function separateInBrowser(
       percent: 2,
       message:
         initialBackend === "webgpu"
-          ? "Preparando audio en Calidad Media (22050Hz) para WebGPU..."
+          ? `WebGPU detectado - Usando tu GPU (${initialAdapterName ?? "GPU"}) - Preparando audio en Calidad Media (22050Hz)...`
           : "Modo Compatible (CPU) - Más lento - Preparando audio en Calidad Media (22050Hz)...",
       backend: initialBackend,
+      adapterName: initialAdapterName,
       backendNotice: initialNotice,
       etaSeconds: null,
       downloadingModel: false,
@@ -368,7 +399,6 @@ export async function separateInBrowser(
 
     const waveform = computeWaveformPeaks(decodedMix22k, 180);
 
-    // Compute PyTorch Demucs global normalization stats
     let sum = 0;
     for (let i = 0; i < totalSamples22k; i++) {
       sum += 0.5 * (decodedMix22k.left[i] + decodedMix22k.right[i]);
@@ -383,12 +413,10 @@ export async function separateInBrowser(
 
     await clearAllSequentialWork();
 
-    // Persist 22k mix WAV to IndexedDB so full-song PCM is freed before ONNX runs
     let mixWavBlob: Blob | null = encodeWavStereoBlob(decodedMix22k);
     await saveStemWavBlobToDisk("mix22k", mixWavBlob);
     mixWavBlob = null;
 
-    // Slice normalized 22,050 Hz audio sequentially into IndexedDB (1s overlap)
     const numChunks =
       totalSamples22k <= outerChunkSamples
         ? 1
@@ -425,7 +453,6 @@ export async function separateInBrowser(
       }
     }
 
-    // Free decoded PCM from main-thread RAM BEFORE spawning ONNX Worker
     decodedMix22k = null;
 
     const totalUnits = STEM_IDS.length * numChunks;
@@ -445,6 +472,7 @@ export async function separateInBrowser(
       refMean,
       refStd,
       backend: initialBackend,
+      adapterName: initialAdapterName,
       fellBackToWasm: initialFellBack,
       stemIdx: 0,
       chunkIdx: 0,
@@ -463,8 +491,8 @@ export async function separateInBrowser(
     const ortWasmPath = new URL("./ort/", baseUrl).href;
 
     let finalBackend: ComputeBackend = initialBackend;
+    let finalAdapterName: string | null = initialAdapterName;
 
-    // ANTI-LOOP SELF-HEALING RESUME LOOP (guaranteed termination: max 5 attempts/chunk)
     while (true) {
       if (signal?.aborted) {
         await clearAllSequentialWork();
@@ -476,6 +504,7 @@ export async function separateInBrowser(
 
       const cp = (await loadCheckpointFromDisk()) ?? initialCheckpoint;
       finalBackend = cp.backend;
+      finalAdapterName = cp.adapterName;
       if (cp.stemIdx >= STEM_IDS.length) {
         break;
       }
@@ -521,12 +550,14 @@ export async function separateInBrowser(
 
           if (data.type === "progress") {
             if (data.backend) finalBackend = data.backend;
+            if (data.adapterName !== undefined) finalAdapterName = data.adapterName;
             emitProgress({
               phase: data.phase,
               percent: data.percent,
               message: data.message,
               chunkDetail: data.chunkDetail,
               backend: data.backend ?? finalBackend,
+              adapterName: data.adapterName ?? finalAdapterName,
               backendNotice: data.backendNotice,
               etaSeconds: data.etaSeconds,
               downloadingModel: Boolean(data.downloadingModel),
@@ -537,6 +568,7 @@ export async function separateInBrowser(
               resolve({
                 status: "done",
                 backend: data.backend ?? finalBackend,
+                adapterName: data.adapterName ?? finalAdapterName,
                 fellBackToWasm: Boolean(data.fellBackToWasm),
                 maxPercent: data.maxPercent ?? monotonicPercent,
               })
@@ -547,6 +579,7 @@ export async function separateInBrowser(
                 status: "paused_recover",
                 handledByWorker: Boolean(data.handledByWorker),
                 backend: data.backend,
+                adapterName: data.adapterName,
                 fellBackToWasm: data.fellBackToWasm,
                 stemIdx: data.stemIdx,
                 chunkIdx: data.chunkIdx,
@@ -597,6 +630,7 @@ export async function separateInBrowser(
           refMean: cp.refMean,
           refStd: cp.refStd,
           backend: cp.backend,
+          adapterName: cp.adapterName,
           fellBackToWasm: cp.fellBackToWasm,
           startStemIdx: cp.stemIdx,
           startChunkIdx: cp.chunkIdx,
@@ -613,6 +647,7 @@ export async function separateInBrowser(
 
       if (outcome.status === "done") {
         finalBackend = outcome.backend;
+        finalAdapterName = outcome.adapterName;
         break;
       }
 
@@ -639,8 +674,6 @@ export async function separateInBrowser(
             ? activeCp.intentosChunkActual + 1
             : 1;
         let nextUltimo: string | null = chunkKey;
-        let nextBackend: ComputeBackend = activeCp.backend;
-        let nextFellBack = activeCp.fellBackToWasm;
         let nextDuration: ChunkDurationSec = activeCp.chunkDurationSec;
         let nextMono = activeCp.chunkMono;
         let nextChunkIdx = activeCp.chunkIdx;
@@ -653,13 +686,8 @@ export async function separateInBrowser(
           );
         } else if (nextIntentos === 2) {
           nextDuration = halveChunkDuration(activeCp.chunkDurationSec);
-          if (activeCp.backend === "webgpu") {
-            nextBackend = "wasm";
-            nextFellBack = true;
-            if (nextDuration > 8) nextDuration = 8;
-          }
           console.error(
-            `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDuration}s (${nextBackend})`
+            `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDuration}s (${activeCp.backend})`
           );
         } else if (nextIntentos === 3) {
           nextDuration = halveChunkDuration(activeCp.chunkDurationSec);
@@ -699,7 +727,7 @@ export async function separateInBrowser(
           nextIntentos = 0;
           nextUltimo = null;
           nextMono = false;
-          nextDuration = nextBackend === "webgpu" ? 10 : 5;
+          nextDuration = activeCp.backend === "webgpu" ? 10 : 5;
           nextMaxPct = mapUnitsToPercent(
             activeCp.stemIdx * numChunks + nextChunkIdx
           );
@@ -707,8 +735,6 @@ export async function separateInBrowser(
 
         activeCp = {
           ...activeCp,
-          backend: nextBackend,
-          fellBackToWasm: nextFellBack,
           chunkIdx: nextChunkIdx,
           chunkDurationSec: nextDuration,
           chunkMono: nextMono,
@@ -723,6 +749,10 @@ export async function separateInBrowser(
         activeCp = {
           ...activeCp,
           backend: outcome.backend ?? activeCp.backend,
+          adapterName:
+            outcome.adapterName !== undefined
+              ? outcome.adapterName
+              : activeCp.adapterName,
           fellBackToWasm:
             outcome.fellBackToWasm !== undefined
               ? outcome.fellBackToWasm
@@ -749,6 +779,7 @@ export async function separateInBrowser(
       }
 
       finalBackend = activeCp.backend;
+      finalAdapterName = activeCp.adapterName;
       monotonicPercent = Math.max(monotonicPercent, activeCp.maxPercent);
       const activeNotice = activeCp.fellBackToWasm
         ? "Tu PC no tiene WebGPU, usando Modo Compatible"
@@ -760,6 +791,7 @@ export async function separateInBrowser(
       );
       const nextChunkDetail = buildChunkDetail(
         activeCp.backend,
+        activeCp.adapterName,
         nextGlobalChunk,
         totalUnits,
         activeCp.intentosChunkActual + 1,
@@ -778,6 +810,7 @@ export async function separateInBrowser(
             "Chunk rellenado con silencio para no trabar la canción. Continuando con el siguiente chunk...",
           chunkDetail: nextChunkDetail,
           backend: activeCp.backend,
+          adapterName: activeCp.adapterName,
           backendNotice: activeNotice,
           etaSeconds: null,
           downloadingModel: false,
@@ -807,6 +840,7 @@ export async function separateInBrowser(
           message: countdownMessages[sec],
           chunkDetail: nextChunkDetail,
           backend: activeCp.backend,
+          adapterName: activeCp.adapterName,
           backendNotice: activeNotice,
           etaSeconds: null,
           downloadingModel: false,
@@ -829,12 +863,12 @@ export async function separateInBrowser(
       message:
         "Finalizando las 5 pistas en 44.1 kHz y analizando metrónomo inteligente...",
       backend: finalBackend,
+      adapterName: finalAdapterName,
       etaSeconds: 2,
       downloadingModel: false,
       paused: false,
     });
 
-    // Load each finished 44,100 Hz WAV Blob sequentially (1 by 1, ZERO Promise.all)
     const stems = {} as Record<Exclude<TrackId, "click">, StereoAudio>;
     const stemWavBlobs = {} as Record<Exclude<TrackId, "click">, Blob>;
 
@@ -862,7 +896,6 @@ export async function separateInBrowser(
       false
     );
 
-    // Clear all IndexedDB checkpoints ONLY when all 5 WAVs are complete!
     await clearAllSequentialWork();
 
     emitProgress({
@@ -870,6 +903,7 @@ export async function separateInBrowser(
       percent: 100,
       message: "¡Listo! Descargar ZIP con las 5 pistas.",
       backend: finalBackend,
+      adapterName: finalAdapterName,
       etaSeconds: 0,
       downloadingModel: false,
       paused: false,
@@ -902,13 +936,15 @@ export async function separateInBrowser(
         finalBackend === "webgpu"
           ? {
               device: "webgpu",
-              label: "WebGPU (GPU FP16 • Calidad Media)",
+              label: finalAdapterName
+                ? `WebGPU detectado - Usando tu GPU (${finalAdapterName})`
+                : "WebGPU detectado - Usando tu GPU",
               is_gpu: true,
               elapsed_seconds: totalElapsed,
             }
           : {
               device: "cpu",
-              label: "Modo Compatible (CPU • Calidad Media)",
+              label: "Modo Compatible (CPU)",
               is_gpu: false,
               elapsed_seconds: totalElapsed,
             },

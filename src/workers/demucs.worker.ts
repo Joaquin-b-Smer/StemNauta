@@ -2,21 +2,17 @@
  * Dedicated Web Worker running HTDemucs ONNX (quantized fp16, 5 fixed stems)
  * in MEDIUM QUALITY (22,050 Hz -> upsampled to 44,100 Hz on export):
  *
- * 1. WEBGPU FIRST (`executionProviders: ['webgpu']`, FP16 via `shader-f16` GPUDevice,
- *    using self-hosted `onnxruntime-web/jspi` 17.09 MB < 25 MiB Cloudflare limit).
- * 2. AUTOMATIC SILENT FALLBACK TO WASM (`executionProviders: ['wasm']`, 1 thread,
- *    `enableCpuMemArena: false`, `graphOptimizationLevel: "disabled"`, self-hosted
- *    14.16 MB `onnxruntime-web/wasm`) if WebGPU is unavailable or fails.
- * 3. STRICTLY SEQUENTIAL (1 stem at a time, 1 chunk at a time, 1s overlap):
- *    - WebGPU default chunk: 20s
- *    - WASM default chunk:   8s
- *    - IndexedDB checkpoint after every chunk; skips already-saved stems/chunks.
- *    - Anti-loop 5-step ladder per chunk:
- *        Attempt 1 fail -> 3s pause + real memory cleanup -> retry
- *        Attempt 2 fail -> halve chunk (20s -> 10s, or 8s -> 5s) -> retry
- *        Attempt 3 fail -> halve again (10s -> 5s, or 5s -> 2s) + reload clean model
- *        Attempt 4 fail -> 2s MONO mode -> retry
- *        Attempt 5 fail -> fill chunk with silence & advance to NEXT chunk!
+ * 1. PURE WEBGPU DETECTION:
+ *    `if (navigator.gpu) { const adapter = await navigator.gpu.requestAdapter(); if (adapter) ... }`
+ *    - NO JSPI gate, NO init timeout, NO fallback to WASM when `adapter != null`!
+ *    - Forces `executionProviders: ['webgpu']` using self-hosted `onnxruntime-web/jspi`
+ *      when JSPI is available, OR official `ort.webgpu.min.mjs` (asyncify WebGPU)
+ *      from jsDelivr CDN when Chrome has WebGPU without JSPI.
+ * 2. WASM CPU ONLY WHEN `requestAdapter()` RETURNS NULL:
+ *    - Self-hosted `onnxruntime-web/wasm` (14.16 MB, 1 thread, `enableCpuMemArena: false`).
+ * 3. STRICTLY SEQUENTIAL (1 stem x 1 chunk at a time, 1s overlap, IndexedDB checkpoints):
+ *    - WebGPU chunks: 20s (anti-loop ladder: 20s -> 10s -> 5s -> 2s MONO -> silence)
+ *    - WASM chunks:   8s  (anti-loop ladder:  8s ->  5s -> 2s -> 2s MONO -> silence)
  */
 
 /// <reference lib="webworker" />
@@ -52,8 +48,12 @@ const PROCESS_SAMPLE_RATE = 22050;
 const EXPORT_SAMPLE_RATE = 44100;
 const MODEL_SEGMENT_44K = 343980; // Exact HTDemucs model tensor length @ 44.1 kHz (~7.8s)
 const MODEL_SEGMENT_22K = Math.floor(MODEL_SEGMENT_44K / 2); // 171,990 samples @ 22.05 kHz (~7.8s)
-const MODEL_SUB_OVERLAP_22K = Math.round(0.75 * PROCESS_SAMPLE_RATE); // 0.75s overlap between inner model frames
+const MODEL_SUB_OVERLAP_22K = Math.round(0.75 * PROCESS_SAMPLE_RATE);
 const GC_PAUSE_MS = 50;
+
+const ORT_WEBGPU_CDN_BASE =
+  "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/";
+const ORT_WEBGPU_CDN_MJS = `${ORT_WEBGPU_CDN_BASE}ort.webgpu.min.mjs`;
 
 interface StemSpec {
   id: "vocals" | "drums" | "bass" | "guitar" | "other";
@@ -83,6 +83,7 @@ interface SeparateWorkerMsg {
   refMean: number;
   refStd: number;
   backend: ComputeBackend;
+  adapterName: string | null;
   fellBackToWasm: boolean;
   startStemIdx: number;
   startChunkIdx: number;
@@ -96,11 +97,30 @@ interface SeparateWorkerMsg {
   baseUrl: string;
 }
 
+interface GPUAdapterInfoLike {
+  description?: string;
+  device?: string;
+  vendor?: string;
+  architecture?: string;
+}
+
+interface GPUAdapterLike {
+  info?: GPUAdapterInfoLike;
+  requestAdapterInfo?: () => Promise<GPUAdapterInfoLike>;
+}
+
+interface NavigatorGpuLike {
+  gpu?: {
+    requestAdapter: () => Promise<GPUAdapterLike | null>;
+  };
+}
+
 type OrtModule = typeof OrtTypes;
 
 let activeOrt: OrtModule | null = null;
 let cachedSession: OrtTypes.InferenceSession | null = null;
 let cachedBackend: ComputeBackend | null = null;
+let cachedAdapterName: string | null = null;
 const activeTensors: OrtTypes.Tensor[] = [];
 
 function sleep(ms: number): Promise<void> {
@@ -120,6 +140,24 @@ function halveChunkDuration(sec: ChunkDurationSec): ChunkDurationSec {
   return 2;
 }
 
+async function readAdapterName(adapter: GPUAdapterLike): Promise<string> {
+  try {
+    const info = adapter.info ?? (await adapter.requestAdapterInfo?.());
+    if (info) {
+      const desc = typeof info.description === "string" ? info.description.trim() : "";
+      if (desc) return desc;
+      const dev = typeof info.device === "string" ? info.device.trim() : "";
+      const vendor = typeof info.vendor === "string" ? info.vendor.trim() : "";
+      const arch = typeof info.architecture === "string" ? info.architecture.trim() : "";
+      const combined = [vendor, dev || arch].filter(Boolean).join(" ").trim();
+      if (combined) return combined;
+    }
+  } catch {
+    // ignore
+  }
+  return "GPU WebGPU";
+}
+
 function buildWorkingStatusMessage(
   backend: ComputeBackend,
   stemIdx: number,
@@ -136,13 +174,19 @@ function buildWorkingStatusMessage(
 
 function buildChunkDetail(
   backend: ComputeBackend,
+  adapterName: string | null,
   globalChunk: number,
   totalChunks: number,
   attemptNum: number,
   durationSec: ChunkDurationSec,
   mono: boolean
 ): string {
-  const engineTag = backend === "webgpu" ? "WebGPU FP16" : "Modo Compatible (CPU)";
+  const engineTag =
+    backend === "webgpu"
+      ? adapterName
+        ? `WebGPU (${adapterName})`
+        : "WebGPU FP16"
+      : "Modo Compatible (CPU)";
   const modeSuffix = mono ? " (MONO)" : "";
   return `${engineTag} • Chunk ${globalChunk}/${totalChunks} - Intento ${Math.min(5, Math.max(1, attemptNum))}/5 - Tamaño actual: ${durationSec} seg${modeSuffix} - Si falla 5 veces, se salta ese pedacito y sigue`;
 }
@@ -153,6 +197,7 @@ function postProgress(payload: {
   message: string;
   chunkDetail?: string;
   backend: ComputeBackend;
+  adapterName?: string | null;
   backendNotice?: string;
   etaSeconds: number | null;
   downloadingModel: boolean;
@@ -174,7 +219,7 @@ async function releaseSessionSafe(): Promise<void> {
 }
 
 /**
- * Mandatory real memory cleanup between retries:
+ * Real memory cleanup between retries:
  * 1000ms -> dispose tensors -> session.release() -> globalThis.gc?.() -> 500ms
  */
 async function forceRealMemoryCleanup(): Promise<void> {
@@ -274,6 +319,7 @@ async function loadOrDownloadModel(
   baseUrl: string,
   floorPercent: number,
   backend: ComputeBackend,
+  adapterName: string | null,
   chunkDetail: string,
   backendNotice?: string
 ): Promise<ArrayBuffer> {
@@ -285,6 +331,7 @@ async function loadOrDownloadModel(
       message: "Cargando modelo de IA FP16 desde caché local (100% offline)...",
       chunkDetail,
       backend,
+      adapterName,
       backendNotice,
       etaSeconds: 2,
       downloadingModel: false,
@@ -309,6 +356,7 @@ async function loadOrDownloadModel(
           message: `Descargando modelo de IA FP16... ${dlPct}%`,
           chunkDetail,
           backend,
+          adapterName,
           backendNotice,
           etaSeconds: eta,
           downloadingModel: true,
@@ -329,6 +377,7 @@ async function loadOrDownloadModel(
     message: "Descargando modelo de IA FP16... 1%",
     chunkDetail,
     backend,
+    adapterName,
     backendNotice,
     etaSeconds: null,
     downloadingModel: true,
@@ -347,6 +396,7 @@ async function loadOrDownloadModel(
       message: `Descargando modelo de IA FP16... ${dlPct}% (${mbDone} / ${mbTot} MB)`,
       chunkDetail,
       backend,
+      adapterName,
       backendNotice,
       etaSeconds: eta,
       downloadingModel: true,
@@ -357,149 +407,155 @@ async function loadOrDownloadModel(
   return buf;
 }
 
-interface NavigatorGpuLike {
-  gpu?: {
-    requestAdapter(opts?: { powerPreference?: string }): Promise<{
-      features?: { has(name: string): boolean };
-      requestDevice(desc?: { requiredFeatures?: string[] }): Promise<unknown>;
-    } | null>;
-  };
+/**
+ * Load WebGPU ORT runtime WITHOUT ever gating on JSPI:
+ * - If JSPI (`WebAssembly.Suspending`) exists -> use self-hosted `onnxruntime-web/jspi`
+ * - Otherwise (Chrome 113–136 with working WebGPU!) -> load official `ort.webgpu.min.mjs`
+ *   (asyncify WebGPU build) from jsDelivr CDN so WebGPU ALWAYS runs!
+ */
+async function loadWebGpuOrtModule(ortWasmPath: string): Promise<OrtModule> {
+  const hasJspi =
+    typeof WebAssembly === "object" &&
+    typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending ===
+      "function";
+
+  if (hasJspi) {
+    const ortJspi = (await import(
+      "onnxruntime-web/jspi"
+    )) as unknown as OrtModule;
+    const jspiWasmUrl = new URL(
+      "ort-wasm-simd-threaded.jspi.wasm",
+      ortWasmPath
+    ).href;
+    ortJspi.env.wasm.wasmPaths = { wasm: jspiWasmUrl };
+    ortJspi.env.wasm.numThreads = 1;
+    ortJspi.env.wasm.proxy = false;
+    ortJspi.env.wasm.simd = true;
+    (ortJspi.env.wasm as unknown as { initTimeout?: number }).initTimeout = 0;
+    return ortJspi;
+  }
+
+  // Non-JSPI Chrome with WebGPU: load official asyncify WebGPU build from jsDelivr CDN
+  const ortWebGpu = (await import(
+    /* @vite-ignore */ ORT_WEBGPU_CDN_MJS
+  )) as unknown as OrtModule;
+  ortWebGpu.env.wasm.wasmPaths = ORT_WEBGPU_CDN_BASE;
+  ortWebGpu.env.wasm.numThreads = 1;
+  ortWebGpu.env.wasm.proxy = false;
+  ortWebGpu.env.wasm.simd = true;
+  (ortWebGpu.env.wasm as unknown as { initTimeout?: number }).initTimeout = 0;
+  return ortWebGpu;
 }
 
 /**
- * Try WebGPU (FP16) FIRST via self-hosted `onnxruntime-web/jspi`.
- * If WebGPU/JSPI is unavailable or fails for any reason, automatically fall
- * back to `onnxruntime-web/wasm` (CPU 1-thread, low-RAM) with zero fatal error!
+ * Exact WebGPU detection rule:
+ *   if (navigator.gpu) { const adapter = await navigator.gpu.requestAdapter(); if (adapter) -> WebGPU }
+ * - Forces `executionProviders: ['webgpu']` whenever `adapter != null` (NO premature timeout,
+ *   NO silent fallback to CPU WASM!).
+ * - Uses `executionProviders: ['wasm']` ONLY if `navigator.gpu` is absent or `requestAdapter()` returns null.
  */
-async function createWebGpuOrWasmSession(
-  preferredBackend: ComputeBackend,
+async function createAdaptiveSession(
   ortWasmPath: string,
   baseUrl: string,
   floorPercent: number,
-  chunkDetail: string,
-  initialNotice?: string
+  chunkDetail: string
 ): Promise<{
   ort: OrtModule;
   session: OrtTypes.InferenceSession;
   backend: ComputeBackend;
+  adapterName: string | null;
   fellBackToWasm: boolean;
   backendNotice?: string;
 }> {
-  if (cachedSession && activeOrt && cachedBackend === preferredBackend) {
+  if (cachedSession && activeOrt && cachedBackend) {
     return {
       ort: activeOrt,
       session: cachedSession,
       backend: cachedBackend,
-      fellBackToWasm: cachedBackend === "wasm" && Boolean(initialNotice),
-      backendNotice: initialNotice,
+      adapterName: cachedAdapterName,
+      fellBackToWasm: cachedBackend === "wasm",
+      backendNotice:
+        cachedBackend === "wasm"
+          ? "Tu PC no tiene WebGPU, usando Modo Compatible"
+          : undefined,
     };
   }
 
+  // EXACT CHECK: only navigator.gpu + await navigator.gpu.requestAdapter()
+  let adapter: GPUAdapterLike | null = null;
+  const navGpu = (self.navigator as unknown as NavigatorGpuLike)?.gpu;
+  if (navGpu) {
+    adapter = await navGpu.requestAdapter();
+  }
+
+  if (adapter) {
+    const adapterName = await readAdapterName(adapter);
+    cachedAdapterName = adapterName;
+
+    let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
+      baseUrl,
+      floorPercent,
+      "webgpu",
+      adapterName,
+      chunkDetail
+    );
+
+    postProgress({
+      phase: "initializing",
+      percent: Math.max(floorPercent, 19),
+      message: `WebGPU detectado - Usando tu GPU (${adapterName}) - Iniciando shaders FP16...`,
+      chunkDetail,
+      backend: "webgpu",
+      adapterName,
+      etaSeconds: 4,
+      downloadingModel: false,
+    });
+
+    const ortGpu = await loadWebGpuOrtModule(ortWasmPath);
+    let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
+    modelBuffer = null;
+
+    // Force WebGPU executionProvider (let ORT allocate full GPU limits & FP16 shaders!)
+    const session = await ortGpu.InferenceSession.create(modelBytes, {
+      executionProviders: ["webgpu"],
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+      graphOptimizationLevel: "basic",
+    });
+    modelBytes = null;
+
+    activeOrt = ortGpu;
+    cachedSession = session;
+    cachedBackend = "webgpu";
+    await sleep(GC_PAUSE_MS);
+
+    return {
+      ort: ortGpu,
+      session,
+      backend: "webgpu",
+      adapterName,
+      fellBackToWasm: false,
+    };
+  }
+
+  // ONLY reached when navigator.gpu is absent OR requestAdapter() returned null
+  const fallbackNotice = "Tu PC no tiene WebGPU, usando Modo Compatible";
   let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
     baseUrl,
     floorPercent,
-    preferredBackend,
+    "wasm",
+    null,
     chunkDetail,
-    initialNotice
+    fallbackNotice
   );
 
-  // 1) WEBGPU FIRST (FP16)
-  if (preferredBackend === "webgpu") {
-    const hasJspi =
-      typeof WebAssembly === "object" &&
-      typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending ===
-        "function";
-    const navGpu = (self.navigator as unknown as NavigatorGpuLike)?.gpu;
-
-    if (navGpu && hasJspi) {
-      try {
-        const adapter = await navGpu.requestAdapter({
-          powerPreference: "high-performance",
-        });
-        if (adapter) {
-          const supportsFp16 = Boolean(adapter.features?.has("shader-f16"));
-          const gpuDevice = await adapter.requestDevice(
-            supportsFp16 ? { requiredFeatures: ["shader-f16"] } : undefined
-          );
-
-          postProgress({
-            phase: "initializing",
-            percent: Math.max(floorPercent, 19),
-            message:
-              "Iniciando motor WebGPU (GPU FP16) - Calidad Media...",
-            chunkDetail,
-            backend: "webgpu",
-            etaSeconds: 3,
-            downloadingModel: false,
-          });
-
-          const ortJspi = (await import(
-            "onnxruntime-web/jspi"
-          )) as unknown as OrtModule;
-
-          const jspiWasmUrl = new URL(
-            "ort-wasm-simd-threaded.jspi.wasm",
-            ortWasmPath
-          ).href;
-          ortJspi.env.wasm.wasmPaths = { wasm: jspiWasmUrl };
-          ortJspi.env.wasm.numThreads = 1;
-          ortJspi.env.wasm.proxy = false;
-          ortJspi.env.wasm.simd = true;
-
-          const webgpuEnv = (
-            ortJspi.env as unknown as {
-              webgpu?: { device?: unknown; powerPreference?: string };
-            }
-          ).webgpu;
-          if (webgpuEnv) {
-            webgpuEnv.device = gpuDevice;
-            webgpuEnv.powerPreference = "high-performance";
-          }
-
-          let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
-          const session = await ortJspi.InferenceSession.create(modelBytes, {
-            executionProviders: ["webgpu"],
-            enableCpuMemArena: false,
-            enableMemPattern: false,
-            graphOptimizationLevel: "basic",
-          });
-          modelBytes = null;
-          modelBuffer = null;
-
-          activeOrt = ortJspi;
-          cachedSession = session;
-          cachedBackend = "webgpu";
-          await sleep(GC_PAUSE_MS);
-
-          return {
-            ort: ortJspi,
-            session,
-            backend: "webgpu",
-            fellBackToWasm: false,
-          };
-        }
-      } catch (gpuErr) {
-        console.warn(
-          "[StemNauta] WebGPU no disponible o falló al inicializar, cambiando a Modo Compatible (WASM):",
-          gpuErr
-        );
-      }
-    } else {
-      console.warn(
-        "[StemNauta] WebGPU/JSPI no disponible en este navegador, usando Modo Compatible (WASM)."
-      );
-    }
-  }
-
-  // 2) AUTOMATIC SILENT FALLBACK TO CPU WASM (1 hilo, bajo consumo)
-  const fallbackNotice = "Tu PC no tiene WebGPU, usando Modo Compatible";
   postProgress({
     phase: "initializing",
     percent: Math.max(floorPercent, 19),
-    message:
-      "Modo Compatible (CPU) - Más lento - Preparando motor local...",
+    message: "Modo Compatible (CPU) - Más lento - Preparando motor local...",
     chunkDetail,
     backend: "wasm",
+    adapterName: null,
     backendNotice: fallbackNotice,
     etaSeconds: 4,
     downloadingModel: false,
@@ -514,8 +570,9 @@ async function createWebGpuOrWasmSession(
   ortWasm.env.wasm.numThreads = 1;
   ortWasm.env.wasm.proxy = false;
   ortWasm.env.wasm.simd = true;
+  (ortWasm.env.wasm as unknown as { initTimeout?: number }).initTimeout = 0;
 
-  let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer!);
+  let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
   modelBuffer = null;
   const session = await ortWasm.InferenceSession.create(modelBytes, {
     executionProviders: ["wasm"],
@@ -530,12 +587,14 @@ async function createWebGpuOrWasmSession(
   activeOrt = ortWasm;
   cachedSession = session;
   cachedBackend = "wasm";
+  cachedAdapterName = null;
   await sleep(GC_PAUSE_MS);
 
   return {
     ort: ortWasm,
     session,
     backend: "wasm",
+    adapterName: null,
     fellBackToWasm: true,
     backendNotice: fallbackNotice,
   };
@@ -543,9 +602,9 @@ async function createWebGpuOrWasmSession(
 
 /**
  * Run a single Demucs model pass (`[1, 2, 343980]` @ 44.1 kHz) from a 22,050 Hz
- * input slice (`<= 171,990` samples = ~7.8s):
- * - Upsamples 22k -> 44k directly into the reusable `chunkBuf` (accurate frequencies!).
- * - Runs ONNX on WebGPU FP16 (or WASM fallback).
+ * slice (`<= 171,990` samples = ~7.8s):
+ * - Upsamples 22k -> 44k into the single reusable `chunkBuf44k`.
+ * - Runs ONNX on WebGPU (or WASM if requestAdapter() == null).
  * - Anti-alias decimates 44k -> 22k for ONLY the requested stem.
  * - Immediately disposes ALL tensors in `finally`.
  */
@@ -566,7 +625,6 @@ async function inferModelFrame22k(
   chunkBuf44k.fill(0);
   const copy22k = Math.min(MODEL_SEGMENT_22K, frameLen22k);
 
-  // Fast 2x linear upsample 22,050 Hz -> 44,100 Hz directly into reusable chunkBuf44k
   for (let i = 0; i < copy22k; i++) {
     const idx = inOffset22k + i;
     const nextIdx = i + 1 < copy22k ? idx + 1 : idx;
@@ -622,7 +680,6 @@ async function inferModelFrame22k(
           : -1;
       const max44 = MODEL_SEGMENT_44K - 1;
 
-      // 3-tap anti-alias decimation 44,100 Hz -> 22,050 Hz: [0.25, 0.5, 0.25]
       for (let i = 0; i < copy22k; i++) {
         const p = i * 2;
         const pm = p > 0 ? p - 1 : 0;
@@ -670,11 +727,6 @@ async function inferModelFrame22k(
   }
 }
 
-/**
- * Process ONE disk chunk (`validLen` @ 22,050 Hz, e.g. 20s on WebGPU or 8s on WASM)
- * using adaptive sub-windows (`chunkDurationSec`: 20 -> 10 -> 8 -> 5 -> 2s, capped at
- * the model's 7.8s window) with smooth linear overlap crossfade and 50ms GC pauses.
- */
 async function inferChunkAdaptive22k(
   ortMod: OrtModule,
   session: OrtTypes.InferenceSession,
@@ -752,7 +804,9 @@ async function inferChunkAdaptive22k(
 
     subRes = null;
     prevEnd = subStart + subLen;
-    await sleep(GC_PAUSE_MS);
+    if (cachedBackend === "wasm") {
+      await sleep(GC_PAUSE_MS);
+    }
 
     if (prevEnd >= validLen22k) break;
     subStart += subStride;
@@ -764,8 +818,7 @@ async function inferChunkAdaptive22k(
 
 /**
  * Assemble ONE finished stem sequentially from 22,050 Hz IndexedDB disk chunks,
- * applying 1s linear crossfade overlap-add and streaming 2x cubic upsample
- * directly into a 44,100 Hz 16-bit Stereo WAV Blob!
+ * streaming 2x cubic upsample directly into a 44,100 Hz 16-bit Stereo WAV Blob.
  */
 async function assembleStemWav44kFrom22kDisk(
   stemId: string,
@@ -911,6 +964,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
 
   const strideSamples = outerChunkSamples - overlapSamples;
   let activeBackend: ComputeBackend = evt.data.backend;
+  let adapterName: string | null = evt.data.adapterName ?? null;
   let fellBackToWasm: boolean = Boolean(evt.data.fellBackToWasm);
   let backendNotice: string | undefined = fellBackToWasm
     ? "Tu PC no tiene WebGPU, usando Modo Compatible"
@@ -936,7 +990,6 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
   let stemChunkRef: { left: Float32Array; right: Float32Array } | null = null;
 
   try {
-    // If resuming right after the last chunk of a stem finished, assemble 44.1k WAV first (no ONNX needed)
     while (
       currentStemIdx < SEQUENTIAL_STEMS.length &&
       currentChunkIdx >= numChunks
@@ -968,6 +1021,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         refMean,
         refStd,
         backend: activeBackend,
+        adapterName,
         fellBackToWasm,
         stemIdx: currentStemIdx,
         chunkIdx: 0,
@@ -985,6 +1039,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       self.postMessage({
         type: "done",
         backend: activeBackend,
+        adapterName,
         fellBackToWasm,
         maxPercent: 97,
         silenceChunks,
@@ -998,6 +1053,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     );
     const initialDetail = buildChunkDetail(
       activeBackend,
+      adapterName,
       firstGlobalChunk,
       totalUnits,
       intentosChunkActual + 1,
@@ -1005,25 +1061,22 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       chunkMono
     );
 
-    // 1) Initialize WebGPU (FP16) first, with automatic silent fallback to WASM CPU
-    const initRes = await createWebGpuOrWasmSession(
-      activeBackend,
+    // Initialize WebGPU whenever requestAdapter() != null, else WASM CPU
+    const initRes = await createAdaptiveSession(
       ortWasmPath,
       baseUrl,
       maxPercent,
-      initialDetail,
-      backendNotice
+      initialDetail
     );
     const ortMod = initRes.ort;
     const session = initRes.session;
     activeBackend = initRes.backend;
-    if (initRes.fellBackToWasm) {
-      fellBackToWasm = true;
-      backendNotice = initRes.backendNotice;
-      // When falling back to WASM, cap sub-window to <= 8s
-      if (chunkDurationSec > 8) {
-        chunkDurationSec = 8;
-      }
+    adapterName = initRes.adapterName;
+    fellBackToWasm = initRes.fellBackToWasm;
+    backendNotice = initRes.backendNotice;
+
+    if (fellBackToWasm && chunkDurationSec > 8) {
+      chunkDurationSec = 8;
     }
 
     const totalSec = totalSamples22k / processSampleRate;
@@ -1032,7 +1085,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
 
     chunkBuf44k = new Float32Array(2 * MODEL_SEGMENT_44K);
 
-    // 2) STRICTLY SEQUENTIAL: 1 stem at a time, 1 chunk at a time
+    // STRICTLY SEQUENTIAL: 1 stem at a time, 1 chunk at a time
     for (
       let stemIdx = currentStemIdx;
       stemIdx < SEQUENTIAL_STEMS.length;
@@ -1041,7 +1094,6 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       currentStemIdx = stemIdx;
       const stem = SEQUENTIAL_STEMS[stemIdx];
 
-      // Skip entire stem if its finished 44.1k WAV is already saved on disk
       if (await hasStemWavBlobOnDisk(stem.id)) {
         const nextStemIdx = stemIdx + 1;
         maxPercent = mapUnitsToPercent(nextStemIdx * numChunks);
@@ -1056,6 +1108,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           refMean,
           refStd,
           backend: activeBackend,
+          adapterName,
           fellBackToWasm,
           stemIdx: nextStemIdx,
           chunkIdx: 0,
@@ -1081,7 +1134,6 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         const chunkKey = `${stemIdx}_${c}`;
         const globalChunkNum = stemIdx * numChunks + c + 1;
 
-        // Skip chunks already saved in IndexedDB
         if (await hasStemChunkOnDisk(stem.id, c)) {
           const completedAfterSkip = stemIdx * numChunks + (c + 1);
           maxPercent = mapUnitsToPercent(completedAfterSkip);
@@ -1096,6 +1148,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
             refMean,
             refStd,
             backend: activeBackend,
+            adapterName,
             fellBackToWasm,
             stemIdx,
             chunkIdx: c + 1,
@@ -1141,11 +1194,12 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
               )
             : Math.max(
                 5,
-                Math.round(remainingUnits * (activeBackend === "webgpu" ? 3 : 10))
+                Math.round(remainingUnits * (activeBackend === "webgpu" ? 1.5 : 10))
               );
 
         const detailText = buildChunkDetail(
           activeBackend,
+          adapterName,
           globalChunkNum,
           totalUnits,
           intentosChunkActual + 1,
@@ -1165,6 +1219,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           ),
           chunkDetail: detailText,
           backend: activeBackend,
+          adapterName,
           backendNotice,
           etaSeconds: eta,
           downloadingModel: false,
@@ -1212,6 +1267,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           refMean,
           refStd,
           backend: activeBackend,
+          adapterName,
           fellBackToWasm,
           stemIdx,
           chunkIdx: c + 1,
@@ -1248,6 +1304,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           ),
           chunkDetail: detailText,
           backend: activeBackend,
+          adapterName,
           backendNotice,
           etaSeconds: postEta,
           downloadingModel: false,
@@ -1282,6 +1339,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         refMean,
         refStd,
         backend: activeBackend,
+        adapterName,
         fellBackToWasm,
         stemIdx: nextStemIdx,
         chunkIdx: 0,
@@ -1305,6 +1363,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     self.postMessage({
       type: "done",
       backend: activeBackend,
+      adapterName,
       fellBackToWasm,
       maxPercent,
       silenceChunks,
@@ -1331,8 +1390,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     // Real memory cleanup before any retry (1000ms -> dispose -> release -> gc -> 500ms)
     await forceRealMemoryCleanup();
 
-    let nextBackend: ComputeBackend = activeBackend;
-    let nextFellBack = fellBackToWasm;
+    // Keep activeBackend (do NOT silently drop WebGPU -> CPU when adapter != null!)
     let nextDurationSec: ChunkDurationSec = chunkDurationSec;
     let nextMono = chunkMono;
     let nextStemIdx = currentStemIdx;
@@ -1347,14 +1405,8 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       );
     } else if (intentosChunkActual === 2) {
       nextDurationSec = halveChunkDuration(chunkDurationSec);
-      // If WebGPU failed twice on the same chunk, fall back cleanly to WASM CPU
-      if (activeBackend === "webgpu") {
-        nextBackend = "wasm";
-        nextFellBack = true;
-        if (nextDurationSec > 8) nextDurationSec = 8;
-      }
       console.error(
-        `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDurationSec}s (${nextBackend})`
+        `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDurationSec}s (${activeBackend})`
       );
     } else if (intentosChunkActual === 3) {
       nextDurationSec = halveChunkDuration(chunkDurationSec);
@@ -1393,7 +1445,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       nextIntentos = 0;
       nextUltimo = null;
       nextMono = false;
-      nextDurationSec = nextBackend === "webgpu" ? 10 : 5;
+      nextDurationSec = activeBackend === "webgpu" ? 10 : 5;
 
       if (stemSpec && nextChunkIdx >= numChunks) {
         try {
@@ -1430,8 +1482,9 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         numChunks,
         refMean,
         refStd,
-        backend: nextBackend,
-        fellBackToWasm: nextFellBack,
+        backend: activeBackend,
+        adapterName,
+        fellBackToWasm,
         stemIdx: nextStemIdx,
         chunkIdx: nextChunkIdx,
         chunkDurationSec: nextDurationSec,
@@ -1449,8 +1502,9 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     self.postMessage({
       type: "paused_recover",
       handledByWorker: true,
-      backend: nextBackend,
-      fellBackToWasm: nextFellBack,
+      backend: activeBackend,
+      adapterName,
+      fellBackToWasm,
       stemIdx: nextStemIdx,
       chunkIdx: nextChunkIdx,
       chunkDurationSec: nextDurationSec,
