@@ -1,0 +1,132 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 98%;
+    --foreground: 240 10% 3.9%;
+    --card: 0 0% 100%;
+    --card-foreground: 240 10% 3.9%;
+    --primary: 47.9 95.8% 53.1%;
+    --primary-foreground: 0 0% 4%;
+    --secondary: 240 4.8% 93%;
+    --secondary-foreground: 240 5.9% 10%;
+    --muted: 240 4.8% 94%;
+    --muted-foreground: 240 3.8% 42%;
+    --accent: 47.9 95.8% 92%;
+    --accent-foreground: 240 5.9% 10%;
+    --destructive: 0 84.2% 60.2%;
+    --destructive-foreground: 0 0% 98%;
+    --border: 240 5.9% 88%;
+    --input: 240 5.9% 88%;
+    --ring: 47.9 95.8% 53.1%;
+    --radius: 0.85rem;
+  }
+
+  .dark {
+    --background: 0 0% 4%;
+    --foreground: 0 0% 100%;
+    --card: 240 5.9% 10%;
+    --card-foreground: 0 0% 100%;
+    --primary: 47.9 95.8% 53.1%;
+    --primary-foreground: 0 0% 4%;
+    --secondary: 240 3.7% 15.9%;
+    --secondary-foreground: 0 0% 98%;
+    --muted: 240 3.7% 15.9%;
+    --muted-foreground: 240 5% 65%;
+    --accent: 47.9 95.8% 53.1%;
+    --accent-foreground: 0 0% 4%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 240 3.7% 15.9%;
+    --input: 240 3.7% 18%;
+    --ring: 47.9 95.8% 53.1%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground antialiased selection:bg-[#FACC15] selection:text-[#0A0A0A];
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+}
+
+/* Subtle JoApps carbon grid pattern — identical to PDFNauta */
+.bg-joapps-grid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(250, 204, 21, 0.12) 1px,
+    transparent 0
+  );
+  background-size: 28px 28px;
+}
+
+.dark .bg-joapps-grid {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    rgba(250, 204, 21, 0.09) 1px,
+    transparent 0
+  );
+}
+
+/* Custom sleek scrollbars — identical to PDFNauta */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.35);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(250, 204, 21, 0.65);
+}
+
+/* Custom JoApps audio sliders */
+input[type="range"].stemnauta-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].stemnauta-slider::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: hsl(var(--secondary));
+  border: 1px solid hsl(var(--border));
+}
+
+input[type="range"].stemnauta-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 9999px;
+  background: #facc15;
+  border: 2px solid #0a0a0a;
+  margin-top: -6px;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+input[type="range"].stemnauta-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+  background: #eab308;
+}
+
+input[type="range"].stemnauta-slider:focus-visible {
+  outline: none;
+}
+
+input[type="range"].stemnauta-slider:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 3px rgba(250, 204, 21, 0.45);
+}

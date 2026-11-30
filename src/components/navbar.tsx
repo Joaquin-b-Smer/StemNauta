@@ -1,0 +1,169 @@
+import * as React from "react";
+import {
+  AudioWaveform,
+  Cpu,
+  Moon,
+  ShieldCheck,
+  Sun,
+  X,
+  Zap,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { APP_VERSION } from "@/config/version";
+import type { DeviceInfo } from "@/types/stemnauta";
+
+interface NavbarProps {
+  isDark: boolean;
+  onToggleTheme: () => void;
+  device: DeviceInfo | null;
+  onResetHome?: () => void;
+}
+
+export function Navbar({
+  isDark,
+  onToggleTheme,
+  device,
+  onResetHome,
+}: NavbarProps) {
+  const handleJoAppsClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
+    if (window.stemNautaDesktop?.openExternal) {
+      e.preventDefault();
+      window.stemNautaDesktop.openExternal("https://joapps.com.ar");
+    }
+  };
+
+  return (
+    <header className="sticky top-0 z-40 w-full border-b border-border/80 bg-background/85 backdrop-blur-md">
+      <div className="mx-auto grid min-h-16 max-w-7xl grid-cols-[auto_1fr_auto] items-center gap-2 px-3 py-2 sm:gap-4 sm:px-6 md:grid-cols-[1fr_auto_1fr] lg:px-8">
+        {/* Left: Clickable JoApps PNG logo -> joapps.com.ar (exact PDFNauta header) */}
+        <div className="justify-self-start">
+          <a
+            href="https://joapps.com.ar"
+            target="_blank"
+            rel="noreferrer"
+            onClick={handleJoAppsClick}
+            title="Volver a JoApps"
+            aria-label="Volver a JoApps"
+            className="group relative inline-flex shrink-0 items-center rounded-lg bg-zinc-950 px-2 py-1 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] dark:bg-transparent dark:p-0"
+          >
+            <img
+              src="./joapps-logo.png"
+              alt="JoApps"
+              className="h-6 w-auto object-contain sm:h-8 md:h-9"
+            />
+            <span className="pointer-events-none absolute left-0 top-full z-50 mt-2 hidden whitespace-nowrap rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] font-semibold text-foreground opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 md:block">
+              Volver a JoApps
+            </span>
+          </a>
+        </div>
+
+        {/* Center: StemNauta logo + V1.0 + by JoApps + subtitle */}
+        <button
+          type="button"
+          onClick={onResetHome}
+          className="group flex min-w-0 items-center justify-center gap-2 justify-self-center text-center focus:outline-none sm:gap-3"
+        >
+          <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FACC15] text-[#0A0A0A] shadow-md shadow-[#FACC15]/20 transition-transform duration-200 group-hover:scale-105 sm:h-10 sm:w-10">
+            <AudioWaveform className="h-4 w-4 stroke-[2.4] sm:h-5 sm:w-5" />
+          </div>
+          <div className="flex min-w-0 flex-col items-center leading-none">
+            <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
+              <span className="text-base font-extrabold tracking-tight text-foreground sm:text-xl">
+                Stem<span className="text-[#EAB308] dark:text-[#FACC15]">Nauta</span>
+              </span>
+              <Badge
+                variant="local"
+                className="px-2 py-0.5 text-[10px] sm:px-2.5 sm:text-[11px]"
+              >
+                {APP_VERSION}
+              </Badge>
+              <span className="hidden text-xs font-semibold text-muted-foreground sm:inline">
+                by <span className="text-foreground">JoApps</span>
+              </span>
+            </div>
+            <span className="mt-0.5 text-[10px] font-semibold text-muted-foreground sm:hidden">
+              by <span className="text-foreground">JoApps</span>
+            </span>
+            <span className="mt-0.5 hidden text-[11px] text-muted-foreground sm:block">
+              Separador de 5 pistas y metrónomo inteligente 100% local
+            </span>
+          </div>
+        </button>
+
+        {/* Right: Device + Offline badge + Theme toggle */}
+        <div className="flex items-center gap-2 justify-self-end lg:gap-2.5">
+          {device && (
+            <Badge
+              variant={device.is_gpu ? "beta" : "outline"}
+              className="hidden py-1 text-xs xl:inline-flex"
+              title={`Motor local detectado: ${device.label}`}
+            >
+              {device.is_gpu ? (
+                <Zap className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <Cpu className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="max-w-[160px] truncate">{device.label}</span>
+            </Badge>
+          )}
+
+          <Badge variant="local" className="hidden py-1 text-xs sm:inline-flex">
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+            <span>100% Local</span>
+          </Badge>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            onClick={onToggleTheme}
+            aria-label={isDark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+            title={isDark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+            className="rounded-xl border-border/90"
+          >
+            {isDark ? (
+              <Sun className="h-4 w-4 text-[#FACC15]" />
+            ) : (
+              <Moon className="h-4 w-4 text-zinc-700" />
+            )}
+          </Button>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+export function LocalPrivacyBanner() {
+  const [dismissed, setDismissed] = React.useState(false);
+
+  if (dismissed) return null;
+
+  return (
+    <div className="border-b border-[#FACC15]/20 bg-[#FACC15]/[0.07] dark:bg-[#FACC15]/[0.05]">
+      <div className="mx-auto flex max-w-7xl items-start justify-between gap-3 px-4 py-2.5 text-xs text-foreground/90 sm:items-center sm:px-6 lg:px-8">
+        <div className="flex items-start gap-2.5 sm:items-center">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15] sm:mt-0" />
+          <p className="leading-relaxed">
+            <strong className="font-semibold text-foreground">
+              Tu música nunca sale de tu equipo.
+            </strong>{" "}
+            Todo el procesamiento Demucs, beat tracking, compás y mezcla se ejecuta{" "}
+            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+              100% local y offline
+            </span>{" "}
+            usando los recursos de tu propio equipo. Ningún audio se sube a ningún servidor.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setDismissed(true)}
+          aria-label="Ocultar aviso"
+          className="rounded-lg p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}

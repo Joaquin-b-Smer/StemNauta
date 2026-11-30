@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+backend/.venv/
+backend/__pycache__/
+backend/jobs/
+backend/models/
+*.pyc
+.DS_Store
+Thumbs.db

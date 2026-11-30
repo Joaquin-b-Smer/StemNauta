@@ -1,0 +1,88 @@
+{
+  "name": "stemnauta",
+  "version": "1.0.0",
+  "description": "StemNauta by JoApps — Aplicación web 100% local para separar canciones en 5 pistas con Demucs y metrónomo inteligente.",
+  "main": "electron/main.cjs",
+  "private": true,
+  "scripts": {
+    "dev:web": "vite --port 5173",
+    "dev:backend": "node scripts/run-backend.cjs",
+    "dev": "concurrently -k \"npm run dev:backend\" \"npm run dev:web\"",
+    "start": "npm run build:web && npm run dev:backend",
+    "build:web": "tsc && vite build",
+    "dev:electron": "concurrently -k \"npm run dev:backend\" \"npm run dev:web\" \"wait-on http://127.0.0.1:5173 http://127.0.0.1:8765/api/health && cross-env STEMNAUTA_DEV=1 electron .\"",
+    "start:electron": "npm run build:web && electron .",
+    "dist:win": "npm run build:web && electron-builder --win",
+    "dist:mac": "npm run build:web && electron-builder --mac",
+    "dist": "npm run build:web && electron-builder"
+  },
+  "dependencies": {
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "lucide-react": "^0.469.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "tailwind-merge": "^2.6.0",
+    "tailwindcss-animate": "^1.0.7"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.6",
+    "@types/react-dom": "^19.0.3",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.1.2",
+    "cross-env": "^7.0.3",
+    "electron": "^35.1.5",
+    "electron-builder": "^25.1.8",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.2",
+    "wait-on": "^8.0.2"
+  },
+  "build": {
+    "appId": "ar.com.joapps.stemnauta",
+    "productName": "StemNauta",
+    "copyright": "Copyright © 2026 JoApps",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend",
+        "to": "backend",
+        "filter": [
+          "**/*.py",
+          "requirements.txt"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "mac": {
+      "category": "public.app-category.music",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ]
+    }
+  }
+}
