@@ -1,16 +1,14 @@
 {
   "name": "stemnauta",
   "version": "1.0.0",
-  "description": "StemNauta by JoApps — Aplicación web 100% en el navegador (ONNX WebAssembly) para separar canciones en 5 pistas con Demucs y metrónomo inteligente.",
+  "description": "StemNauta by JoApps — Separador de canciones en pistas WAV con Demucs oficial y metrónomo inteligente.",
   "main": "electron/main.cjs",
   "private": true,
   "scripts": {
-    "postinstall": "node scripts/copy-ort-wasm.cjs",
-    "copy:ort": "node scripts/copy-ort-wasm.cjs",
-    "dev": "npm run copy:ort && vite --port 5173",
-    "dev:web": "npm run copy:ort && vite --port 5173",
+    "dev": "vite --port 5173",
+    "dev:web": "vite --port 5173",
     "preview": "vite preview --port 4173",
-    "build:web": "npm run copy:ort && tsc && vite build",
+    "build:web": "tsc && vite build",
     "build": "npm run build:web",
     "dev:electron": "concurrently -k \"npm run dev\" \"wait-on http://127.0.0.1:5173 && cross-env STEMNAUTA_DEV=1 electron .\"",
     "start:electron": "npm run build && electron .",
@@ -24,10 +22,9 @@
     "clsx": "^2.1.1",
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",
-    "onnxruntime-web": "^1.24.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "tailwind-merge": "^2.6.0",
+    "tailwind-merge": "^3.4.0",
     "tailwindcss-animate": "^1.0.7"
   },
   "devDependencies": {

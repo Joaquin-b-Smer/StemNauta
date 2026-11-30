@@ -29,7 +29,7 @@ export class StemAudioEngine {
   private masterGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
 
-  private baseStems: Record<Exclude<TrackId, "click">, StereoAudio> | null = null;
+  private baseStems: Partial<Record<Exclude<TrackId, "click">, StereoAudio>> | null = null;
   private stemBuffersBySpeed = new Map<string, Map<TrackId, AudioBuffer>>();
   private currentClickBuffer: AudioBuffer | null = null;
   private channelNodes = new Map<TrackId, ChannelAudioNodes>();
@@ -75,7 +75,7 @@ export class StemAudioEngine {
   }
 
   loadInMemoryTracks(
-    stems: Record<Exclude<TrackId, "click">, StereoAudio>,
+    stems: Partial<Record<Exclude<TrackId, "click">, StereoAudio>>,
     clickAudio: StereoAudio,
     channels: MixerChannelState[]
   ): number {
@@ -91,7 +91,9 @@ export class StemAudioEngine {
     let maxDur = 0;
 
     for (const id of ["vocals", "drums", "bass", "guitar", "other"] as const) {
-      const buf = this.stereoToAudioBuffer(stems[id]);
+      const stemAudio = stems[id];
+      if (!stemAudio) continue;
+      const buf = this.stereoToAudioBuffer(stemAudio);
       baseMap.set(id, buf);
       if (buf.duration > maxDur) maxDur = buf.duration;
     }
@@ -169,8 +171,10 @@ export class StemAudioEngine {
       await new Promise((r) => setTimeout(r, 15));
       const mapForSpeed = new Map<TrackId, AudioBuffer>();
       for (const id of ["vocals", "drums", "bass", "guitar", "other"] as const) {
+        const stemAudio = this.baseStems[id];
+        if (!stemAudio) continue;
         const stretched = timeStretchStereoPreservePitch(
-          this.baseStems[id],
+          stemAudio,
           targetSpeed
         );
         mapForSpeed.set(id, this.stereoToAudioBuffer(stretched));

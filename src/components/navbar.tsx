@@ -1,29 +1,28 @@
 import * as React from "react";
 import {
   AudioWaveform,
-  Cpu,
+  CheckCircle2,
+  Cloud,
   Moon,
   ShieldCheck,
   Sun,
   X,
-  Zap,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { APP_VERSION } from "@/config/version";
-import type { DeviceInfo } from "@/types/stemnauta";
 
 interface NavbarProps {
   isDark: boolean;
   onToggleTheme: () => void;
-  device: DeviceInfo | null;
+  backendOnline: boolean | null;
   onResetHome?: () => void;
 }
 
 export function Navbar({
   isDark,
   onToggleTheme,
-  device,
+  backendOnline,
   onResetHome,
 }: NavbarProps) {
   const handleJoAppsClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
@@ -86,31 +85,30 @@ export function Navbar({
               by <span className="text-foreground">JoApps</span>
             </span>
             <span className="mt-0.5 hidden text-[11px] text-muted-foreground sm:block">
-              Separador de 5 pistas y metrónomo inteligente 100% local
+              Separador de pistas con Demucs y metrónomo inteligente
             </span>
           </div>
         </button>
 
-        {/* Right: Device + Offline badge + Theme toggle */}
+        {/* Right: Backend live status + Theme toggle */}
         <div className="flex items-center gap-2 justify-self-end lg:gap-2.5">
-          {device && (
-            <Badge
-              variant={device.is_gpu ? "beta" : "outline"}
-              className="hidden py-1 text-xs xl:inline-flex"
-              title={`Motor local detectado: ${device.label}`}
-            >
-              {device.is_gpu ? (
-                <Zap className="h-3.5 w-3.5 shrink-0" />
-              ) : (
-                <Cpu className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span className="max-w-[160px] truncate">{device.label}</span>
-            </Badge>
-          )}
-
-          <Badge variant="local" className="hidden py-1 text-xs sm:inline-flex">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span>100% Local</span>
+          <Badge
+            variant={backendOnline ? "local" : "outline"}
+            className="hidden py-1 text-xs sm:inline-flex"
+            title="https://stemnauta-backend.onrender.com"
+          >
+            {backendOnline ? (
+              <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <Cloud className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>
+              {backendOnline === true
+                ? "Servidor Activo"
+                : backendOnline === false
+                  ? "Servidor en reposo"
+                  : "Conectando..."}
+            </span>
           </Badge>
 
           <Button
@@ -146,13 +144,13 @@ export function LocalPrivacyBanner() {
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15] sm:mt-0" />
           <p className="leading-relaxed">
             <strong className="font-semibold text-foreground">
-              Tu música nunca sale de tu equipo.
+              Separación real con Demucs oficial (htdemucs) en el servidor de StemNauta.
             </strong>{" "}
-            Todo el procesamiento Demucs, beat tracking, compás y mezcla se ejecuta{" "}
+            Sin exigir tu GPU ni tu RAM. Los archivos temporales se{" "}
             <span className="font-medium text-emerald-700 dark:text-emerald-400">
-              100% local y offline
+              eliminan inmediatamente
             </span>{" "}
-            usando los recursos de tu propio equipo. Ningún audio se sube a ningún servidor.
+            al descargar tus pistas WAV.
           </p>
         </div>
         <button

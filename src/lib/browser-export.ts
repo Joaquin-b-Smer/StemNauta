@@ -164,17 +164,18 @@ function triggerBrowserDownload(blob: Blob, filename: string): void {
 }
 
 function getStemsForSpeed(
-  baseStems: Record<Exclude<TrackId, "click">, StereoAudio>,
+  baseStems: Partial<Record<Exclude<TrackId, "click">, StereoAudio>>,
   speed: number
-): Record<Exclude<TrackId, "click">, StereoAudio> {
+): Partial<Record<Exclude<TrackId, "click">, StereoAudio>> {
   if (Math.abs(speed - 1.0) < 0.005) return baseStems;
-  return {
-    vocals: timeStretchStereoPreservePitch(baseStems.vocals, speed),
-    drums: timeStretchStereoPreservePitch(baseStems.drums, speed),
-    bass: timeStretchStereoPreservePitch(baseStems.bass, speed),
-    guitar: timeStretchStereoPreservePitch(baseStems.guitar, speed),
-    other: timeStretchStereoPreservePitch(baseStems.other, speed),
-  };
+  const out: Partial<Record<Exclude<TrackId, "click">, StereoAudio>> = {};
+  for (const id of ["vocals", "drums", "bass", "guitar", "other"] as const) {
+    const audio = baseStems[id];
+    if (audio) {
+      out[id] = timeStretchStereoPreservePitch(audio, speed);
+    }
+  }
+  return out;
 }
 
 export async function exportAudioInBrowser(params: {
@@ -186,7 +187,7 @@ export async function exportAudioInBrowser(params: {
   clickAccent: ClickAccent;
   speed: number;
   channels: MixerChannelState[];
-  baseStems: Record<Exclude<TrackId, "click">, StereoAudio>;
+  baseStems: Partial<Record<Exclude<TrackId, "click">, StereoAudio>>;
   metronome: MetronomeData;
 }): Promise<string> {
   // Yield one frame so UI renders spinner cleanly before encoding
@@ -211,8 +212,17 @@ export async function exportAudioInBrowser(params: {
   const baseName = sanitizeExportBaseName(originalFilename);
 
   const stemsAtSpeed = getStemsForSpeed(baseStems, spd);
-  const targetLen = stemsAtSpeed.vocals.left.length;
-  const sr = stemsAtSpeed.vocals.sampleRate;
+  const refStem =
+    stemsAtSpeed.vocals ??
+    stemsAtSpeed.drums ??
+    stemsAtSpeed.bass ??
+    stemsAtSpeed.other ??
+    stemsAtSpeed.guitar;
+  if (!refStem) {
+    throw new Error("No hay pistas disponibles para exportar.");
+  }
+  const targetLen = refStem.left.length;
+  const sr = refStem.sampleRate;
 
   const clickAtSpeed = synthesizeClickTrackInBrowser(
     metronome,
@@ -224,7 +234,7 @@ export async function exportAudioInBrowser(params: {
     targetLen
   );
 
-  const trackMap: Record<TrackId, StereoAudio> = {
+  const trackMap: Partial<Record<TrackId, StereoAudio>> = {
     ...stemsAtSpeed,
     click: clickAtSpeed,
   };
