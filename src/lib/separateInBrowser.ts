@@ -1,18 +1,15 @@
 /**
  * 100% Client-Side Browser Audio Stem Separation Pipeline (`separateInBrowser`)
- * in STRICTLY SEQUENTIAL ULTRA-LOW-RAM MODE with UNLIMITED SELF-HEALING AUTO-RESUME.
+ * in STRICTLY SEQUENTIAL ULTRA-LOW-RAM MODE with ANTI-LOOP 5-STEP AUTO-RESUME.
  *
  * - Acquires `navigator.wakeLock` so the PC stays awake until finished.
- * - Decodes MP3, WAV, FLAC, M4A -> 44,100 Hz stereo Float32, writes normalized
- *   ~7.8s chunks (1s overlap) sequentially to IndexedDB, and frees full-song PCM
- *   from main-thread RAM BEFORE spawning the ONNX Web Worker.
- * - Runs a single-threaded Web Worker (1 stem at a time, 1 chunk at a time,
- *   IndexedDB checkpoints, 50ms GC pause per chunk, adaptive 8s -> 5s -> 3s).
- * - If the Worker hits OOM, pauses, or crashes: NEVER shows a fatal error and
- *   NEVER asks the user to click anything — terminates the Worker (reclaiming
- *   100% of WASM memory), counts down 3... 2... 1..., and automatically respawns
- *   a fresh Worker from the exact IndexedDB checkpoint (unlimited retries).
- * - Monotonic progress bar that NEVER resets to 0.
+ * - Writes normalized ~7.8s chunks (1s overlap) sequentially to IndexedDB and
+ *   frees full-song PCM from main-thread RAM BEFORE spawning the ONNX Worker.
+ * - Mirrors the exact 5-step per-chunk retry ladder (`8s -> 4s -> 2s (+ clean
+ *   model reload) -> 1s MONO -> fill silence & advance`) even if the Worker
+ *   hard-crashes with a WASM OOM abort, guaranteeing ZERO infinite loops!
+ * - Real memory cleanup between retries (terminate Worker -> 1000ms -> gc -> 500ms -> 3s countdown).
+ * - Monotonic progress bar that NEVER resets to 0 or stays stuck in a loop.
  * - Clears IndexedDB checkpoints ONLY when all 5 WAVs are complete.
  */
 
@@ -25,16 +22,22 @@ import type {
 import type { StereoAudio } from "@/lib/pitch-stretch";
 import { analyzeBeatsAndTempoInBrowser } from "@/lib/browser-metronome";
 import { decodeWavStereoBlob, encodeWavStereoBlob } from "@/lib/wav-codec";
-import { isModelCachedInBrowser, MODEL_APPROX_MB } from "@/lib/model-cache";
+import {
+  MODEL_APPROX_MB,
+  MODEL_CACHE_KEY,
+  clearCachedModelBuffer,
+  isModelCachedInBrowser,
+} from "@/lib/model-cache";
 import { acquireScreenWakeLock } from "@/lib/wake-lock";
 import {
-  type ChunkBlockMode,
+  type ChunkDurationSec,
   type SequentialCheckpoint,
   clearAllSequentialWork,
   loadCheckpointFromDisk,
   loadStemWavBlobFromDisk,
   saveCheckpointToDisk,
   saveInputChunkToDisk,
+  saveStemChunkToDisk,
   saveStemWavBlobToDisk,
 } from "@/lib/sequential-storage";
 
@@ -55,9 +58,15 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function stepDownMode(mode: ChunkBlockMode): ChunkBlockMode {
-  if (mode === "8s") return "5s";
-  return "3s";
+function buildChunkDetail(
+  globalChunk: number,
+  totalChunks: number,
+  attemptNum: number,
+  durationSec: ChunkDurationSec,
+  mono: boolean
+): string {
+  const modeSuffix = mono ? " (MONO)" : "";
+  return `Chunk ${globalChunk}/${totalChunks} - Intento ${Math.min(5, Math.max(1, attemptNum))}/5 - Tamaño actual: ${durationSec} seg${modeSuffix} - Si falla 5 veces, se salta ese pedacito y sigue`;
 }
 
 export interface BrowserCapabilities {
@@ -74,6 +83,7 @@ export interface SeparationProgressEvent {
   phase: "decoding" | "downloading" | "initializing" | "separating" | "metronome";
   percent: number;
   message: string;
+  chunkDetail?: string;
   etaSeconds: number | null;
   downloadingModel: boolean;
   paused?: boolean;
@@ -196,10 +206,17 @@ type WorkerAttemptOutcome =
   | { status: "done"; maxPercent: number }
   | {
       status: "paused_recover";
+      handledByWorker: boolean;
       stemIdx?: number;
       chunkIdx?: number;
-      nextChunkMode?: ChunkBlockMode;
+      chunkDurationSec?: ChunkDurationSec;
+      chunkMono?: boolean;
+      intentosChunkActual?: number;
+      ultimoChunkFallido?: string | null;
+      silenceChunks?: number;
+      filledSilence?: boolean;
       maxPercent?: number;
+      errorMessage?: string;
     };
 
 export async function separateInBrowser(
@@ -321,7 +338,12 @@ export async function separateInBrowser(
     // Release full-song decoded PCM from main-thread RAM BEFORE spawning ONNX Worker
     decodedMix = null;
 
-    // Save initial checkpoint at stem 0, chunk 0, 8s mode
+    const totalUnits = STEM_IDS.length * numChunks;
+    const mapUnitsToPercent = (units: number): number => {
+      const frac = Math.min(1, units / Math.max(1, totalUnits));
+      return Math.min(97, Math.max(monotonicPercent, Math.round(20 + frac * 77)));
+    };
+
     const initialCheckpoint: SequentialCheckpoint = {
       filename: file.name,
       totalSamples,
@@ -331,18 +353,22 @@ export async function separateInBrowser(
       refStd,
       stemIdx: 0,
       chunkIdx: 0,
-      chunkMode: "8s",
+      chunkDurationSec: 8,
+      chunkMono: false,
+      intentosChunkActual: 0,
+      ultimoChunkFallido: null,
+      silenceChunks: 0,
       maxPercent: monotonicPercent,
       updatedAt: Date.now(),
     };
     await saveCheckpointToDisk(initialCheckpoint);
     await sleep(50);
 
-    // Resolve public/ort/ WASM directory cleanly for Cloudflare Pages, Vite dev & Electron
     const baseUrl = new URL("./", window.location.href).href;
     const ortWasmPath = new URL("./ort/", baseUrl).href;
 
-    // UNLIMITED AUTOMATIC SELF-HEALING RESUME LOOP (never stops until 5/5 stems finish or user cancels)
+    // ANTI-LOOP SELF-HEALING RESUME LOOP:
+    // Every chunk is guaranteed to finish or fall back to silence within at most 5 attempts!
     while (true) {
       if (signal?.aborted) {
         await clearAllSequentialWork();
@@ -401,6 +427,7 @@ export async function separateInBrowser(
               phase: data.phase,
               percent: data.percent,
               message: data.message,
+              chunkDetail: data.chunkDetail,
               etaSeconds: data.etaSeconds,
               downloadingModel: Boolean(data.downloadingModel),
               paused: Boolean(data.paused),
@@ -416,26 +443,45 @@ export async function separateInBrowser(
             finish(() =>
               resolve({
                 status: "paused_recover",
+                handledByWorker: Boolean(data.handledByWorker),
                 stemIdx: data.stemIdx,
                 chunkIdx: data.chunkIdx,
-                nextChunkMode: data.nextChunkMode,
+                chunkDurationSec: data.chunkDurationSec,
+                chunkMono: data.chunkMono,
+                intentosChunkActual: data.intentosChunkActual,
+                ultimoChunkFallido: data.ultimoChunkFallido,
+                silenceChunks: data.silenceChunks,
+                filledSilence: Boolean(data.filledSilence),
                 maxPercent: data.maxPercent,
+                errorMessage: data.errorMessage,
               })
             );
           }
         };
 
-        // Even a hard WASM crash / Worker OOM triggers automatic recovery — NEVER a fatal error
+        // Hard WASM crash / Worker OOM -> NEVER loop infinitely! Handle via same 5-step ladder below
         worker.onerror = (evt) => {
           evt.preventDefault?.();
-          finish(() => resolve({ status: "paused_recover" }));
+          const errMsg = evt.message || "Worker crash / Out of Memory";
+          finish(() =>
+            resolve({
+              status: "paused_recover",
+              handledByWorker: false,
+              errorMessage: errMsg,
+            })
+          );
         };
 
         worker.onmessageerror = () => {
-          finish(() => resolve({ status: "paused_recover" }));
+          finish(() =>
+            resolve({
+              status: "paused_recover",
+              handledByWorker: false,
+              errorMessage: "Worker messageerror / Out of Memory",
+            })
+          );
         };
 
-        // Pass ONLY scalar checkpoint metadata — zero full-song audio transferred to worker RAM
         worker.postMessage({
           type: "separate",
           filename: cp.filename,
@@ -446,7 +492,11 @@ export async function separateInBrowser(
           refStd: cp.refStd,
           startStemIdx: cp.stemIdx,
           startChunkIdx: cp.chunkIdx,
-          chunkMode: cp.chunkMode,
+          chunkDurationSec: cp.chunkDurationSec,
+          chunkMono: cp.chunkMono,
+          intentosChunkActual: cp.intentosChunkActual,
+          ultimoChunkFallido: cp.ultimoChunkFallido,
+          silenceChunks: cp.silenceChunks,
           initialMaxPercent: Math.max(monotonicPercent, cp.maxPercent),
           ortWasmPath,
           baseUrl,
@@ -457,21 +507,156 @@ export async function separateInBrowser(
         break;
       }
 
-      // Automatic recovery: Worker was ALREADY terminated above (100% WASM RAM reclaimed).
-      // Update checkpoint with stepped-down chunk mode (8s -> 5s -> 3s) and count down 3..2..1..
-      const latestCp = (await loadCheckpointFromDisk()) ?? cp;
-      const nextMode: ChunkBlockMode =
-        outcome.nextChunkMode ?? stepDownMode(latestCp.chunkMode);
+      // Worker was ALREADY terminated above (reclaiming 100% of WASM linear memory).
+      // Enforce real main-thread GC settle pause (1000ms + gc + 500ms) when worker crashed unexpectedly!
+      let activeCp = (await loadCheckpointFromDisk()) ?? cp;
 
-      await saveCheckpointToDisk({
-        ...latestCp,
-        stemIdx: outcome.stemIdx ?? latestCp.stemIdx,
-        chunkIdx: outcome.chunkIdx ?? latestCp.chunkIdx,
-        chunkMode: nextMode,
-        maxPercent: Math.max(monotonicPercent, outcome.maxPercent ?? latestCp.maxPercent),
-        updatedAt: Date.now(),
-      });
+      if (!outcome.handledByWorker) {
+        await sleep(1000);
+        try {
+          (globalThis as unknown as { gc?: () => void }).gc?.();
+        } catch {
+          // ignore
+        }
+        await sleep(500);
 
+        const errMsg = outcome.errorMessage || "Out of Memory";
+        const chunkKey = `${activeCp.stemIdx}_${activeCp.chunkIdx}`;
+        const globalChunkNum = Math.min(
+          totalUnits,
+          activeCp.stemIdx * numChunks + activeCp.chunkIdx + 1
+        );
+
+        let nextIntentos =
+          activeCp.ultimoChunkFallido === chunkKey
+            ? activeCp.intentosChunkActual + 1
+            : 1;
+        let nextUltimo: string | null = chunkKey;
+        let nextDuration: ChunkDurationSec = activeCp.chunkDurationSec;
+        let nextMono = activeCp.chunkMono;
+        let nextStemIdx = activeCp.stemIdx;
+        let nextChunkIdx = activeCp.chunkIdx;
+        let nextSilence = activeCp.silenceChunks;
+        let nextMaxPct = Math.max(monotonicPercent, activeCp.maxPercent);
+
+        if (nextIntentos === 1) {
+          console.error(
+            `FALLÓ chunk ${globalChunkNum}, intento 1, error: ${errMsg}, esperando 3s y liberando memoria`
+          );
+        } else if (nextIntentos === 2) {
+          nextDuration = activeCp.chunkDurationSec > 4 ? 4 : activeCp.chunkDurationSec;
+          console.error(
+            `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDuration}s`
+          );
+        } else if (nextIntentos === 3) {
+          nextDuration = 2;
+          console.error(
+            `FALLÓ chunk ${globalChunkNum}, intento 3, error: ${errMsg}, bajando a 2s y recargando modelo limpio`
+          );
+          await clearCachedModelBuffer(MODEL_CACHE_KEY);
+        } else if (nextIntentos === 4) {
+          nextDuration = 1;
+          nextMono = true;
+          console.error(
+            `FALLÓ chunk ${globalChunkNum}, intento 4, error: ${errMsg}, bajando a 1s en modo MONO`
+          );
+        } else {
+          console.error(
+            `FALLÓ chunk ${globalChunkNum}, intento ${nextIntentos}, error: ${errMsg}, rellenando con silencio y avanzando al siguiente chunk`
+          );
+          const stemId = STEM_IDS[activeCp.stemIdx];
+          if (stemId && activeCp.chunkIdx < numChunks) {
+            const start = activeCp.chunkIdx * STRIDE_SAMPLES;
+            const validLen = Math.min(SEGMENT_SAMPLES, totalSamples - start);
+            const silence = new Float32Array(validLen);
+            await saveStemChunkToDisk(stemId, activeCp.chunkIdx, {
+              start,
+              validLen,
+              left: silence,
+              right: silence,
+              filledWithSilence: true,
+              note: "chunk con error, rellenado con silencio",
+            });
+          }
+          nextSilence += 1;
+          nextChunkIdx = activeCp.chunkIdx + 1;
+          nextIntentos = 0;
+          nextUltimo = null;
+          nextMono = false;
+          nextDuration = 4;
+          nextMaxPct = mapUnitsToPercent(
+            activeCp.stemIdx * numChunks + nextChunkIdx
+          );
+        }
+
+        activeCp = {
+          ...activeCp,
+          stemIdx: nextStemIdx,
+          chunkIdx: nextChunkIdx,
+          chunkDurationSec: nextDuration,
+          chunkMono: nextMono,
+          intentosChunkActual: nextIntentos,
+          ultimoChunkFallido: nextUltimo,
+          silenceChunks: nextSilence,
+          maxPercent: nextMaxPct,
+          updatedAt: Date.now(),
+        };
+        await saveCheckpointToDisk(activeCp);
+      } else {
+        activeCp = {
+          ...activeCp,
+          stemIdx: outcome.stemIdx ?? activeCp.stemIdx,
+          chunkIdx: outcome.chunkIdx ?? activeCp.chunkIdx,
+          chunkDurationSec: outcome.chunkDurationSec ?? activeCp.chunkDurationSec,
+          chunkMono: outcome.chunkMono ?? activeCp.chunkMono,
+          intentosChunkActual:
+            outcome.intentosChunkActual ?? activeCp.intentosChunkActual,
+          ultimoChunkFallido:
+            outcome.ultimoChunkFallido !== undefined
+              ? outcome.ultimoChunkFallido
+              : activeCp.ultimoChunkFallido,
+          silenceChunks: outcome.silenceChunks ?? activeCp.silenceChunks,
+          maxPercent: Math.max(
+            monotonicPercent,
+            outcome.maxPercent ?? activeCp.maxPercent
+          ),
+          updatedAt: Date.now(),
+        };
+        await saveCheckpointToDisk(activeCp);
+      }
+
+      // Sync monotonic percent upward if silence fallback advanced past a chunk!
+      monotonicPercent = Math.max(monotonicPercent, activeCp.maxPercent);
+
+      const nextGlobalChunk = Math.min(
+        totalUnits,
+        activeCp.stemIdx * numChunks + activeCp.chunkIdx + 1
+      );
+      const nextChunkDetail = buildChunkDetail(
+        nextGlobalChunk,
+        totalUnits,
+        activeCp.intentosChunkActual + 1,
+        activeCp.chunkDurationSec,
+        activeCp.chunkMono
+      );
+
+      // If we just skipped a 5x-failed chunk with silence, proceed immediately after brief 500ms settle
+      if (outcome.filledSilence || (!outcome.handledByWorker && activeCp.intentosChunkActual === 0)) {
+        emitProgress({
+          phase: "separating",
+          percent: monotonicPercent,
+          message:
+            "Chunk rellenado con silencio para no trabar la canción. Continuando con el siguiente chunk...",
+          chunkDetail: nextChunkDetail,
+          etaSeconds: null,
+          downloadingModel: false,
+          paused: false,
+        });
+        await sleep(500);
+        continue;
+      }
+
+      // Standard 3-second automatic countdown before respawning clean Worker
       const countdownMessages = [
         "Pausado un momento por falta de memoria... Reanudando solo en 3... 2... 1...",
         "Pausado un momento por falta de memoria... Reanudando solo en 2... 1...",
@@ -490,6 +675,7 @@ export async function separateInBrowser(
           phase: "separating",
           percent: monotonicPercent,
           message: countdownMessages[sec],
+          chunkDetail: nextChunkDetail,
           etaSeconds: null,
           downloadingModel: false,
           paused: true,
@@ -503,7 +689,6 @@ export async function separateInBrowser(
       throw new DOMException("Separación cancelada por el usuario.", "AbortError");
     }
 
-    // Give browser 50ms to settle after final Worker termination
     await sleep(50);
 
     emitProgress({
@@ -536,7 +721,6 @@ export async function separateInBrowser(
     }
     const mixStereo = await decodeWavStereoBlob(savedMixBlob);
 
-    // Run browser-native smart metronome (dynamic tempo + compás + AI subdivisions)
     const metronomeStandard = analyzeBeatsAndTempoInBrowser(
       mixStereo,
       stems.drums,
@@ -544,7 +728,7 @@ export async function separateInBrowser(
       false
     );
 
-    // ONLY NOW that all 5 WAVs are complete and loaded, clear all IndexedDB checkpoints & temp files!
+    // Clear all IndexedDB checkpoints ONLY when all 5 WAVs are finished and loaded!
     await clearAllSequentialWork();
 
     emitProgress({

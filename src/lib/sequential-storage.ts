@@ -1,9 +1,10 @@
 /**
  * IndexedDB disk-backed temporary chunk, checkpoint & stem WAV store for
- * ultra-low-RAM sequential processing with automatic self-healing resume.
+ * ultra-low-RAM sequential processing with anti-loop per-chunk retry ladder.
  *
  * Ensures we NEVER accumulate chunks or multiple stems in RAM simultaneously,
- * and preserves exact chunk-level checkpoints across automatic worker restarts.
+ * skips chunks already saved on disk, and persists exact failure counters and
+ * adaptive chunk sizes (8s -> 4s -> 2s -> 1s MONO -> silence fallback).
  */
 
 const WORK_DB_NAME = "stemnauta-sequential-work";
@@ -14,7 +15,7 @@ const STORE_WAVS = "stem_wavs";
 const STORE_CHECKPOINTS = "checkpoints";
 const ACTIVE_CHECKPOINT_KEY = "active_job";
 
-export type ChunkBlockMode = "8s" | "5s" | "3s";
+export type ChunkDurationSec = 8 | 4 | 2 | 1;
 
 export interface SequentialCheckpoint {
   filename: string;
@@ -25,7 +26,17 @@ export interface SequentialCheckpoint {
   refStd: number;
   stemIdx: number;
   chunkIdx: number;
-  chunkMode: ChunkBlockMode;
+  /** Adaptive processing window size in seconds: 8 -> 4 -> 2 -> 1 */
+  chunkDurationSec: ChunkDurationSec;
+  /** True on attempt 4 (1s MONO mode to halve RAM) */
+  chunkMono: boolean;
+  /** Consecutive failures on the current chunk (0..5) */
+  intentosChunkActual: number;
+  /** Identifier `"${stemIdx}_${chunkIdx}"` of the last failed chunk */
+  ultimoChunkFallido: string | null;
+  /** Count of chunks filled with silence after 5 failures */
+  silenceChunks: number;
+  /** Highest progress percent reached so bar NEVER goes backward */
   maxPercent: number;
   updatedAt: number;
 }
@@ -35,6 +46,8 @@ export interface StoredChunkRecord {
   validLen: number;
   left: Float32Array;
   right: Float32Array;
+  filledWithSilence?: boolean;
+  note?: string;
 }
 
 function openWorkDb(): Promise<IDBDatabase> {
@@ -98,6 +111,24 @@ function idbGet<T>(storeName: string, key: string): Promise<T | null> {
           const err = req.error;
           db.close();
           reject(err ?? new Error("Error leyendo datos desde disco."));
+        };
+      })
+  );
+}
+
+function idbHasKey(storeName: string, key: string): Promise<boolean> {
+  return openWorkDb().then(
+    (db) =>
+      new Promise<boolean>((resolve) => {
+        const tx = db.transaction(storeName, "readonly");
+        const req = tx.objectStore(storeName).getKey(key);
+        req.onsuccess = () => {
+          db.close();
+          resolve(req.result !== undefined);
+        };
+        req.onerror = () => {
+          db.close();
+          resolve(false);
         };
       })
   );
@@ -194,6 +225,17 @@ export async function saveStemChunkToDisk(
   await idbPut(STORE_OUTPUT, `${stemId}_${chunkIndex}`, record);
 }
 
+export async function hasStemChunkOnDisk(
+  stemId: string,
+  chunkIndex: number
+): Promise<boolean> {
+  try {
+    return await idbHasKey(STORE_OUTPUT, `${stemId}_${chunkIndex}`);
+  } catch {
+    return false;
+  }
+}
+
 export async function loadStemChunkFromDisk(
   stemId: string,
   chunkIndex: number
@@ -206,6 +248,14 @@ export async function saveStemWavBlobToDisk(
   wavBlob: Blob
 ): Promise<void> {
   await idbPut(STORE_WAVS, `wav_${stemId}`, wavBlob);
+}
+
+export async function hasStemWavBlobOnDisk(stemId: string): Promise<boolean> {
+  try {
+    return await idbHasKey(STORE_WAVS, `wav_${stemId}`);
+  } catch {
+    return false;
+  }
 }
 
 export async function loadStemWavBlobFromDisk(

@@ -155,6 +155,12 @@ export function SeparationPanel({
           />
         </div>
 
+        {progress.chunkDetail && (
+          <div className="rounded-lg border border-border/80 bg-secondary/50 px-3 py-1.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+            {progress.chunkDetail}
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
