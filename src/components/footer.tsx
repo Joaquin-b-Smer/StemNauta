@@ -1,4 +1,4 @@
-import { AudioWaveform, Cloud, ShieldCheck } from "lucide-react";
+import { AudioWaveform, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import {
   APP_RELEASE_DATE,
@@ -28,21 +28,22 @@ export function Footer() {
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
               <p>
                 <strong className="text-foreground">
-                  Separación en 4 pistas WAV reales con Demucs oficial (`htdemucs`).
+                  Tu música nunca sale de tu equipo.
                 </strong>{" "}
-                Voz, Batería, Bajo y Otros + mezclador estéreo con metrónomo inteligente y
-                velocidad de práctica.
+                Separación en 5 pistas con Demucs usando tu GPU (WebGPU) + CPU en el
+                navegador, detección dinámica de tempo y compás, velocidad de práctica sin
+                cambiar el tono y exportación WAV/MP3 estéreo 100% local.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="local" className="py-1 text-xs">
-              <Cloud className="h-3.5 w-3.5" />
-              Backend Demucs Activo
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Procesamiento 100% Local
             </Badge>
             <Badge variant="beta" className="py-1 text-xs">
-              Demucs htdemucs • 4 Pistas WAV
+              GPU WebGPU + CPU • 5 Pistas + Click
             </Badge>
           </div>
         </div>

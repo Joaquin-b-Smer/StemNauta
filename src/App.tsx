@@ -4,15 +4,17 @@ import {
   ArrowRight,
   AudioWaveform,
   CheckCircle2,
-  Cloud,
+  Cpu,
   Disc3,
   Download,
+  HardDrive,
   Loader2,
+  Lock,
   Music,
-  Package,
   PlusCircle,
   ShieldCheck,
   Sparkles,
+  Zap,
 } from "lucide-react";
 import { Navbar, LocalPrivacyBanner } from "@/components/navbar";
 import { Footer } from "@/components/footer";
@@ -27,13 +29,13 @@ import { Card } from "@/components/ui/card";
 import { formatBytes } from "@/lib/utils";
 import { StemAudioEngine } from "@/lib/audio-engine";
 import {
-  BACKEND_STEM_LIST,
-  BACKEND_URL,
-  checkBackendHealth,
-  separateWithBackend,
-  type BackendProgressEvent,
-  type BackendSeparationResult,
-} from "@/lib/backend-api";
+  checkBrowserCapabilities,
+  separateInBrowser,
+  type BrowserCapabilities,
+  type BrowserSeparationResult,
+  type ComputeModePreference,
+  type SeparationProgressEvent,
+} from "@/lib/separateInBrowser";
 import {
   analyzeBeatsAndTempoInBrowser,
   applyZoneBpmOverridesInBrowser,
@@ -54,7 +56,7 @@ import type {
   TrackId,
 } from "@/types/stemnauta";
 
-type AppView = "upload" | "processing" | "results";
+type AppView = "upload" | "processing" | "mixer";
 
 const METER_BEATS: Record<TimeSignature, number> = {
   "4/4": 4,
@@ -118,50 +120,51 @@ export function App() {
     localStorage.setItem("stemnauta-theme", isDark ? "dark" : "light");
   }, [isDark]);
 
-  // Live backend health check (https://stemnauta-backend.onrender.com/health)
-  const [backendOnline, setBackendOnline] = React.useState<boolean | null>(null);
+  // Detect client GPU (WebGPU) + CPU Multithreading capabilities
+  const [capabilities, setCapabilities] =
+    React.useState<BrowserCapabilities | null>(null);
+  const [computeMode, setComputeMode] =
+    React.useState<ComputeModePreference>("auto");
 
-  React.useEffect(() => {
-    let active = true;
-    void checkBackendHealth().then((ok) => {
-      if (active) setBackendOnline(ok);
-    });
-    return () => {
-      active = false;
-    };
+  const refreshCapabilities = React.useCallback(async () => {
+    const caps = await checkBrowserCapabilities();
+    setCapabilities(caps);
   }, []);
 
-  // Upload & Separation state
+  React.useEffect(() => {
+    void refreshCapabilities();
+  }, [refreshCapabilities]);
+
+  // Upload & Local Browser Separation state
   const [view, setView] = React.useState<AppView>("upload");
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
   const [processing, setProcessing] = React.useState(false);
   const abortControllerRef = React.useRef<AbortController | null>(null);
 
-  const [progress, setProgress] = React.useState<BackendProgressEvent>({
-    phase: "waking",
-    percent: 5,
-    headline: "Conectando con el servidor...",
-    message: `Conectando con ${BACKEND_URL}...`,
-    elapsedSeconds: 0,
-    wakingServer: false,
+  const [sepProgress, setSepProgress] = React.useState<SeparationProgressEvent>({
+    phase: "decoding",
+    percent: 2,
+    message: "Preparando separación local en tu equipo...",
+    etaSeconds: null,
+    downloadingModel: false,
   });
 
+  // In-memory 5-stem separation result + Smart Metronome
   const [sessionResult, setSessionResult] =
-    React.useState<BackendSeparationResult | null>(null);
-  const [activeMetronome, setActiveMetronome] = React.useState<MetronomeData | null>(
-    null
-  );
+    React.useState<BrowserSeparationResult | null>(null);
+  const [activeMetronome, setActiveMetronome] =
+    React.useState<MetronomeData | null>(null);
   const vintageMetroRef = React.useRef<MetronomeData | null>(null);
   const tapMetroRef = React.useRef<MetronomeData | null>(null);
 
-  // Studio Mixer & Smart Metronome state
   const engineRef = React.useRef<StemAudioEngine | null>(null);
   const [channels, setChannels] = React.useState<MixerChannelState[]>([]);
   const [clickSound, setClickSound] = React.useState<ClickSound>("palito");
   const [timeSignature, setTimeSignature] = React.useState<TimeSignature>("4/4");
   const [clickAccent, setClickAccent] = React.useState<ClickAccent>("accented");
-  const [metronomeMode, setMetronomeMode] = React.useState<MetronomeMode>("standard");
+  const [metronomeMode, setMetronomeMode] =
+    React.useState<MetronomeMode>("standard");
   const [baseAutoMode, setBaseAutoMode] = React.useState<
     "standard" | "vintage" | "tap"
   >("standard");
@@ -200,18 +203,6 @@ export function App() {
     null
   );
   const [exportError, setExportError] = React.useState<string | null>(null);
-
-  // Revoke previous object URLs cleanly when result changes/unmounts
-  React.useEffect(() => {
-    return () => {
-      if (sessionResult) {
-        URL.revokeObjectURL(sessionResult.zipDownloadUrl);
-        for (const url of Object.values(sessionResult.stemDownloadUrls)) {
-          URL.revokeObjectURL(url);
-        }
-      }
-    };
-  }, [sessionResult]);
 
   React.useEffect(() => {
     engineRef.current = new StemAudioEngine();
@@ -267,7 +258,7 @@ export function App() {
   );
 
   React.useEffect(() => {
-    if (view !== "results" || !sessionResult) return;
+    if (view !== "mixer") return;
     let rafId = 0;
 
     const tick = () => {
@@ -314,7 +305,7 @@ export function App() {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [view, sessionResult, activeMetronome, timeSignature]);
+  }, [view, activeMetronome, timeSignature]);
 
   const tapPreviewBpm = React.useMemo(() => {
     if (tapTimestamps.length < 2) return null;
@@ -387,7 +378,7 @@ export function App() {
   ]);
 
   React.useEffect(() => {
-    if (view !== "results" || !sessionResult) return;
+    if (view !== "mixer") return;
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA") return;
@@ -406,7 +397,7 @@ export function App() {
         return;
       }
 
-      if (tag === "BUTTON" || tag === "A") return;
+      if (tag === "BUTTON") return;
       if (e.code === "Space") {
         e.preventDefault();
         const engine = engineRef.current;
@@ -421,28 +412,20 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    view,
-    sessionResult,
-    tapCapturing,
-    tapTimestamps.length,
-    handleRecordTap,
-    handleApplyTap,
-  ]);
+  }, [view, tapCapturing, tapTimestamps.length, handleRecordTap, handleApplyTap]);
 
-  const runBackendSeparation = async (fileToProcess: File) => {
+  const runBrowserSeparation = async (fileToProcess: File) => {
     setUploadError(null);
     setLastExportMessage(null);
     setExportError(null);
     setProcessing(true);
     setView("processing");
-    setProgress({
-      phase: "waking",
-      percent: 5,
-      headline: "Conectando con el servidor...",
-      message: `Enviando ${fileToProcess.name} a ${BACKEND_URL}...`,
-      elapsedSeconds: 0,
-      wakingServer: false,
+    setSepProgress({
+      phase: "decoding",
+      percent: 2,
+      message: "Decodificando audio en tu CPU...",
+      etaSeconds: null,
+      downloadingModel: false,
     });
 
     engineRef.current?.stop();
@@ -450,12 +433,13 @@ export function App() {
     abortControllerRef.current = controller;
 
     try {
-      const result = await separateWithBackend(fileToProcess, {
+      const result = await separateInBrowser(fileToProcess, {
+        preferredMode: computeMode,
         signal: controller.signal,
-        onProgress: (evt) => setProgress(evt),
+        onProgress: (evt) => setSepProgress(evt),
       });
 
-      setBackendOnline(true);
+      void refreshCapabilities();
 
       const detectedMeter: TimeSignature =
         result.metronomeStandard.detected_time_signature ?? "4/4";
@@ -512,7 +496,7 @@ export function App() {
       setZones(
         buildAutoZonesFromMetronome(result.metronomeStandard, result.duration)
       );
-      setView("results");
+      setView("mixer");
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setUploadError("Separación cancelada.");
@@ -520,7 +504,7 @@ export function App() {
         setUploadError(
           err instanceof Error
             ? err.message
-            : "Ocurrió un error al separar el audio en el servidor."
+            : "Ocurrió un error al separar el audio en tu navegador."
         );
       }
       setView("upload");
@@ -532,14 +516,14 @@ export function App() {
 
   const handleStartSeparation = () => {
     if (!selectedFile || processing) return;
-    void runBackendSeparation(selectedFile);
+    void runBrowserSeparation(selectedFile);
   };
 
   const handleTestWithDemoSong = () => {
     if (processing) return;
     const demoFile = createDemoSongFile();
     setSelectedFile(demoFile);
-    void runBackendSeparation(demoFile);
+    void runBrowserSeparation(demoFile);
   };
 
   const handleCancelSeparation = () => {
@@ -607,7 +591,7 @@ export function App() {
           return { ...ch, volume: 1.0, muted: ch.id === "bass", solo: false };
         }
         if (preset === "guitar") {
-          return { ...ch, volume: 1.0, muted: ch.id === "other", solo: false };
+          return { ...ch, volume: 1.0, muted: ch.id === "guitar", solo: false };
         }
         return ch;
       })
@@ -883,7 +867,7 @@ export function App() {
 
       setLastExportMessage(
         kind === "stems"
-          ? `¡Listo! Se descargó el ZIP con las 4 pistas + Click en ${exportFormat.toUpperCase()} estéreo: ${savedName}`
+          ? `¡Listo! Se descargó el ZIP con las 5 pistas + Click en ${exportFormat.toUpperCase()} estéreo: ${savedName}`
           : `¡Listo! Se descargó tu mezcla actual normalizada en ${exportFormat.toUpperCase()} estéreo: ${savedName}`
       );
     } catch (err) {
@@ -895,6 +879,7 @@ export function App() {
     }
   };
 
+  const currentStep = view === "upload" ? 1 : view === "processing" ? 2 : 3;
   const hasManualEdits =
     metronomeMode === "custom" ||
     metronomeMode === "tap" ||
@@ -911,19 +896,20 @@ export function App() {
   }, [zones, currentTime]);
 
   const displayBpm = currentSection ? currentSection.bpm : liveBpm;
+  const wasmBlocked = capabilities !== null && !capabilities.wasmSupported;
 
   return (
     <div className="flex min-h-screen flex-col">
       <Navbar
         isDark={isDark}
         onToggleTheme={() => setIsDark((v) => !v)}
-        backendOnline={backendOnline}
-        onResetHome={view === "results" ? handleResetToUpload : undefined}
+        device={sessionResult?.device ?? capabilities?.deviceInfo ?? null}
+        onResetHome={view === "mixer" ? handleResetToUpload : undefined}
       />
       <LocalPrivacyBanner />
 
       <main className="flex-1">
-        {/* Hero Header Band — exact PDFNauta / JoApps style */}
+        {/* Hero Header Band — exact PDFNauta / JoApps visual style */}
         {view === "upload" && (
           <section className="relative overflow-hidden border-b border-border/70 bg-joapps-grid">
             <div className="pointer-events-none absolute inset-x-0 -top-24 mx-auto h-72 max-w-3xl rounded-full bg-[#FACC15]/10 blur-3xl dark:bg-[#FACC15]/[0.08]" />
@@ -933,36 +919,43 @@ export function App() {
                 <div className="lg:col-span-6">
                   <div className="inline-flex items-center gap-2 rounded-full border border-[#FACC15]/35 bg-[#FACC15]/10 px-3.5 py-1 text-xs font-semibold text-[#A16207] dark:text-[#FACC15]">
                     <Sparkles className="h-3.5 w-3.5" />
-                    Familia JoApps • Demucs Oficial en Render
+                    Familia JoApps • 100% Web sin instalar nada (GPU + CPU)
                   </div>
 
                   <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-foreground sm:text-5xl sm:leading-[1.1]">
                     Separá tu canción en{" "}
                     <span className="text-[#EAB308] dark:text-[#FACC15]">
-                      pistas reales WAV
+                      5 pistas reales
                     </span>{" "}
                     con metrónomo inteligente
                   </h1>
 
                   <p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">
                     <strong className="text-foreground">
-                      Sin exigir tu PC ni tu GPU.
+                      Tu música nunca sale de tu equipo.
                     </strong>{" "}
-                    Subí tu MP3 o WAV, separalo con Demucs oficial (`htdemucs`) en el
-                    servidor de StemNauta y descargá Voz, Batería, Bajo y Otros en WAV o
-                    mezclalos en vivo con metrónomo inteligente.
+                    Separá Voz, Batería, Bajo, Guitarra y Otros (Piano, sintes y efectos) con
+                    Demucs acelerado en tu GPU (WebGPU) + CPU en el navegador, detectá tempo
+                    variable y compás (4/4, 3/4, 6/8), practicá a otra velocidad sin cambiar
+                    el tono y descargá el ZIP o tu mezcla exacta.
                   </p>
 
                   <div className="mt-6 flex flex-wrap gap-2.5 text-xs font-medium text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                      <Cloud className="h-4 w-4 text-emerald-500" />
-                      {backendOnline === true
-                        ? "Backend conectado (stemnauta-backend.onrender.com)"
-                        : "Backend Render (stemnauta-backend.onrender.com)"}
+                      <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                      Tu música nunca sale de tu equipo
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
-                      <ShieldCheck className="h-4 w-4 text-[#FACC15]" />
-                      Demucs htdemucs • 4 WAV en ZIP
+                      <Lock className="h-4 w-4 text-[#FACC15]" />
+                      Sin instalar nada • Sin servidor
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
+                      {capabilities?.webgpuSupported ? (
+                        <Zap className="h-4 w-4 text-[#FACC15]" />
+                      ) : (
+                        <Cpu className="h-4 w-4 text-[#FACC15]" />
+                      )}
+                      {capabilities?.deviceInfo.label ?? "Detectando GPU/CPU..."}
                     </span>
                   </div>
                 </div>
@@ -992,18 +985,19 @@ export function App() {
                     <div className="mt-4 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/[0.06] p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-extrabold text-foreground">
-                          Separación en 4 pistas WAV + Metrónomo Click
+                          Separación fija en 5 pistas + Metrónomo Click
                         </span>
                         <Badge variant="default" className="text-[10px]">
-                          Demucs htdemucs
+                          Demucs 6s WebGPU
                         </Badge>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
                         {[
-                          "Voz (vocals.wav)",
-                          "Batería (drums.wav)",
-                          "Bajo (bass.wav)",
-                          "Otros (other.wav)",
+                          "Voz",
+                          "Batería",
+                          "Bajo",
+                          "Guitarra",
+                          "Otros (Piano, sintes, FX)",
                           "Click inteligente",
                         ].map((stem) => (
                           <span
@@ -1016,6 +1010,87 @@ export function App() {
                       </div>
                     </div>
 
+                    {/* Hardware Acceleration Selector (GPU WebGPU + CPU vs CPU Multihilo) */}
+                    {capabilities && capabilities.wasmSupported && (
+                      <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-foreground">
+                            Recursos de tu equipo:
+                          </span>
+                          <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => setComputeMode("auto")}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                computeMode === "auto"
+                                  ? "bg-[#FACC15] text-[#0A0A0A]"
+                                  : "text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              {capabilities.webgpuSupported
+                                ? "GPU WebGPU + CPU"
+                                : "Automático (CPU)"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setComputeMode("cpu")}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                computeMode === "cpu"
+                                  ? "bg-[#FACC15] text-[#0A0A0A]"
+                                  : "text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              Solo CPU ({capabilities.activeCpuThreads}{" "}
+                              {capabilities.activeCpuThreads === 1 ? "hilo" : "hilos"})
+                            </button>
+                          </div>
+                        </div>
+                        <p className="mt-1.5 text-[11px] text-muted-foreground">
+                          {computeMode === "auto" && capabilities.webgpuSupported ? (
+                            <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                              GPU detectada:{" "}
+                              <strong>{capabilities.adapterName ?? "WebGPU"}</strong> + CPU (
+                              {capabilities.cpuCores} núcleos) — separación rápida en 1 sola
+                              pasada.
+                            </span>
+                          ) : (
+                            <span>
+                              Usando CPU local con {capabilities.activeCpuThreads}{" "}
+                              {capabilities.activeCpuThreads === 1 ? "hilo" : "hilos"} WASM
+                              SIMD (respaldo automático si no hay WebGPU).
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                    )}
+
+                    <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-secondary/40 px-3 py-2 text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5">
+                        <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+                        {capabilities?.modelCached ? (
+                          <span className="font-medium text-emerald-700 dark:text-emerald-400">
+                            Modelo Demucs guardado en caché local • Listo 100% offline
+                          </span>
+                        ) : (
+                          <span>
+                            Primera vez: descarga única del modelo Demucs (~
+                            {capabilities?.approxModelMb ?? 109} MB), luego queda guardado en
+                            tu equipo
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {wasmBlocked && (
+                      <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-500">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>
+                          Tu navegador no soporta WebAssembly. Actualizá Chrome, Edge,
+                          Firefox o Safari.
+                        </span>
+                      </div>
+                    )}
+
                     {uploadError && (
                       <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-500">
                         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1027,19 +1102,19 @@ export function App() {
                       <Button
                         type="button"
                         size="lg"
-                        disabled={!selectedFile || processing}
+                        disabled={!selectedFile || processing || wasmBlocked}
                         onClick={handleStartSeparation}
                         className="w-full text-sm font-extrabold"
                       >
                         {processing ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            Separando en el servidor...
+                            Procesando en tu equipo...
                           </>
                         ) : (
                           <>
                             <AudioWaveform className="h-4 w-4" />
-                            Separar pistas ahora
+                            Separar en 5 pistas y detectar metrónomo
                             <ArrowRight className="h-4 w-4" />
                           </>
                         )}
@@ -1049,7 +1124,7 @@ export function App() {
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={processing}
+                        disabled={processing || wasmBlocked}
                         onClick={handleTestWithDemoSong}
                         className="w-full border-[#FACC15]/35 text-xs font-bold hover:border-[#FACC15] hover:bg-[#FACC15]/10"
                       >
@@ -1072,22 +1147,22 @@ export function App() {
                 {
                   step: "Paso 1",
                   title: "Subí tu canción",
-                  desc: "Compatible con MP3, WAV, FLAC y M4A desde cualquier PC o celular.",
+                  desc: "Compatible con MP3, WAV, FLAC y M4A. Tu música nunca sale de tu equipo.",
                 },
                 {
                   step: "Paso 2",
-                  title: "Demucs oficial",
-                  desc: "Procesamiento real con htdemucs en el backend de Render sin consumir tu PC.",
+                  title: "GPU WebGPU + CPU",
+                  desc: "Demucs 6s optimizado para WebGPU separa las 5 pistas en una sola pasada local.",
                 },
                 {
                   step: "Paso 3",
-                  title: "Descargá ZIP o WAVs",
-                  desc: "Descargá el ZIP con los 4 WAV o cada pista individual (Voz, Batería, Bajo, Otros).",
+                  title: "Mezclar + Click + Pan",
+                  desc: "Tempo variable por zonas, modo tema viejo, TAP manual, velocidad sin alterar tono y Pan L/R.",
                 },
                 {
                   step: "Paso 4",
-                  title: "Mezclá + Metrónomo",
-                  desc: "Escuchá en vivo, muteá instrumentos, ajustá el tempo o practicá más lento sin cambiar el tono.",
+                  title: "Descargar ZIP o Mezcla",
+                  desc: "Exportá las 5 pistas + Click en ZIP o tu mezcla normalizada en WAV o MP3 estéreo.",
                 },
               ].map((item) => (
                 <Card
@@ -1114,36 +1189,48 @@ export function App() {
           <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
             <SeparationPanel
               filename={selectedFile?.name ?? "cancion.mp3"}
-              progress={progress}
+              progress={sepProgress}
+              device={capabilities?.deviceInfo ?? null}
               onCancel={handleCancelSeparation}
             />
           </section>
         )}
 
-        {/* Results View: 4 Direct WAV Downloads + ZIP + Full Studio Mixer */}
-        {view === "results" && sessionResult && activeMetronome && (
+        {/* Full Local Studio Mixer & Export View */}
+        {view === "mixer" && sessionResult && activeMetronome && (
           <section className="mx-auto max-w-7xl space-y-6 px-4 pt-6 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="local" className="py-1 text-xs">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  ¡Listo! 4 pistas WAV separadas en {sessionResult.elapsedSeconds}s
+                  5 pistas separadas en tu equipo en {sessionResult.elapsedSeconds}s
                 </Badge>
                 <Badge variant="outline" className="py-1 text-xs">
                   <Disc3 className="h-3.5 w-3.5 text-[#FACC15]" />
-                  {sessionResult.filename}
+                  Paso {currentStep} de 4 • Mezclador y Exportación Estéreo
                 </Badge>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <a
-                  href={sessionResult.zipDownloadUrl}
-                  download={sessionResult.zipFilename}
-                  className="inline-flex h-9 items-center justify-center gap-2 rounded-xl bg-[#FACC15] px-4 text-xs font-extrabold text-[#0A0A0A] shadow-sm transition-colors hover:bg-[#EAB308]"
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={exportingKind !== null}
+                  onClick={() => void handleExport("stems")}
+                  className="font-extrabold"
                 >
-                  <Package className="h-4 w-4" />
-                  Descargar ZIP (4 WAV)
-                </a>
+                  {exportingKind === "stems" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Armando ZIP...
+                    </>
+                  ) : (
+                    <>
+                      <Download className="h-4 w-4" />
+                      Descargar ZIP (5 pistas + Click)
+                    </>
+                  )}
+                </Button>
 
                 <Button
                   type="button"
@@ -1157,47 +1244,6 @@ export function App() {
                 </Button>
               </div>
             </div>
-
-            {/* Direct download cards for the 4 WAV stems */}
-            <Card className="p-5 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-base font-extrabold tracking-tight text-foreground">
-                    Descarga directa de las 4 pistas WAV
-                  </h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    Generadas con Demucs (`htdemucs`) en 44.1 kHz estéreo.
-                  </p>
-                </div>
-                <Badge variant="beta" className="text-[11px]">
-                  4 pistas listas
-                </Badge>
-              </div>
-
-              <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                {BACKEND_STEM_LIST.map((stem) => (
-                  <a
-                    key={stem.id}
-                    href={sessionResult.stemDownloadUrls[stem.id]}
-                    download={stem.wavFile}
-                    className="group flex flex-col justify-between gap-3 rounded-xl border border-border bg-secondary/40 p-4 transition-all hover:-translate-y-0.5 hover:border-[#FACC15] hover:bg-[#FACC15]/10"
-                  >
-                    <div>
-                      <div className="text-sm font-extrabold text-foreground">
-                        {stem.label}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-muted-foreground">
-                        {stem.subtitle}
-                      </div>
-                    </div>
-                    <span className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#FACC15] px-3 py-2 text-xs font-extrabold text-[#0A0A0A] transition-colors group-hover:bg-[#EAB308]">
-                      <Download className="h-3.5 w-3.5" />
-                      Descargar {stem.label}
-                    </span>
-                  </a>
-                ))}
-              </div>
-            </Card>
 
             <TransportBar
               filename={sessionResult.filename}
