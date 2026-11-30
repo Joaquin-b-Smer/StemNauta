@@ -121,3 +121,13 @@ export interface MixerChannelState {
 }
 
 export type MixerPreset = "karaoke" | "drums" | "bass" | "guitar" | "full";
+
+declare global {
+  interface Window {
+    stemNautaDesktop?: {
+      platform: string;
+      version: string;
+      openExternal: (url: string) => void;
+    };
+  }
+}

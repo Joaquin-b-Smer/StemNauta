@@ -1,21 +1,17 @@
 /**
- * Sample-accurate multi-track Web Audio API mixer engine for StemNauta.
- * - Plays all 5 separated stems + dynamic click track in strict phase lock.
- * - Supports global pitch-preserving practice speed (0.5x .. 2.0x) using cached
- *   FFmpeg WSOLA time-stretched stereo stems + scaled crisp click synthesis.
- * - Exposes canonical 1x `songTime` so waveform, sections, beat dots, and loops
- *   stay 100% aligned at every speed!
+ * 100% Client-Side Multi-Track Web Audio API Mixer Engine for StemNauta.
+ * - Loads separated stems & synthesized click tracks directly from in-memory
+ *   StereoAudio Float32Arrays (ZERO backend HTTP fetches).
+ * - Uses native StereoPannerNode (matching browser-export W3C pan math 1:1).
+ * - Supports global pitch-preserving practice speed (0.5x .. 2.0x) via cached
+ *   stereo WSOLA time-stretching + live click hot-swap with canonical 1x timeline!
  */
 
-import type {
-  ClickAccent,
-  ClickSound,
-  MetronomeMode,
-  MixerChannelState,
-  TimeSignature,
-  TrackId,
-} from "@/types/stemnauta";
-import { getTrackAudioUrl, preparePlaybackSpeed } from "@/lib/api";
+import type { MixerChannelState, TrackId } from "@/types/stemnauta";
+import {
+  timeStretchStereoPreservePitch,
+  type StereoAudio,
+} from "@/lib/pitch-stretch";
 
 interface ChannelAudioNodes {
   gain: GainNode;
@@ -28,45 +24,31 @@ function speedKey(speed: number): string {
   return (Math.round(speed * 20) / 20).toFixed(2);
 }
 
-function makeClickKey(
-  sound: ClickSound,
-  meter: TimeSignature,
-  accent: ClickAccent,
-  mode: MetronomeMode,
-  revision: number,
-  speed: number
-): string {
-  return `s${speedKey(speed)}__${mode}_r${revision}__${sound}__${meter}__${accent}`;
-}
-
 export class StemAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
 
-  private activeJobId: string | null = null;
-  private stemIds: TrackId[] = [];
-  // Cached stereo AudioBuffers keyed by speedKey -> TrackId -> AudioBuffer
+  private baseStems: Record<Exclude<TrackId, "click">, StereoAudio> | null = null;
   private stemBuffersBySpeed = new Map<string, Map<TrackId, AudioBuffer>>();
-  private clickBuffers = new Map<string, AudioBuffer>();
+  private currentClickBuffer: AudioBuffer | null = null;
   private channelNodes = new Map<TrackId, ChannelAudioNodes>();
   private activeSources = new Map<TrackId, AudioBufferSourceNode>();
 
   private currentSpeed = 1.0;
-  private speedSeq = 0;
-  private currentClickKey = makeClickKey("palito", "4/4", "accented", "standard", 0, 1.0);
   private lastChannels: MixerChannelState[] = [];
-  private originalDuration = 0; // Canonical 1x song duration in seconds
+  private originalDuration = 0;
   private isPlaying = false;
   private startContextTime = 0;
-  private pauseSongOffset = 0; // Canonical 1x song time in seconds
+  private pauseSongOffset = 0;
   private loopRegion: { start: number; end: number } | null = null;
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
       const AudioCtx =
         window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
       this.ctx = new AudioCtx({ sampleRate: 44100 });
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = 1.0;
@@ -84,76 +66,38 @@ export class StemAudioEngine {
     return this.ctx;
   }
 
-  private async fetchAndDecode(url: string): Promise<AudioBuffer> {
+  private stereoToAudioBuffer(audio: StereoAudio): AudioBuffer {
     const ctx = this.ensureContext();
-    const res = await fetch(url, { cache: "no-store" });
-    if (!res.ok) throw new Error(`No se pudo cargar el audio (${res.status})`);
-    const ab = await res.arrayBuffer();
-    return await ctx.decodeAudioData(ab);
+    const buf = ctx.createBuffer(2, Math.max(1, audio.left.length), audio.sampleRate);
+    buf.getChannelData(0).set(audio.left);
+    buf.getChannelData(1).set(audio.right);
+    return buf;
   }
 
-  async loadJobTracks(
-    jobId: string,
-    channels: MixerChannelState[],
-    clickSound: ClickSound,
-    timeSignature: TimeSignature,
-    clickAccent: ClickAccent,
-    metronomeMode: MetronomeMode = "standard",
-    revision = 0,
-    onLoadProgress?: (loaded: number, total: number) => void
-  ): Promise<number> {
+  loadInMemoryTracks(
+    stems: Record<Exclude<TrackId, "click">, StereoAudio>,
+    clickAudio: StereoAudio,
+    channels: MixerChannelState[]
+  ): number {
     this.stop();
     this.clearBuffers();
     this.loopRegion = null;
     this.currentSpeed = 1.0;
-
-    const ctx = this.ensureContext();
-    this.activeJobId = jobId;
-    this.currentClickKey = makeClickKey(
-      clickSound,
-      timeSignature,
-      clickAccent,
-      metronomeMode,
-      revision,
-      1.0
-    );
+    this.baseStems = stems;
     this.lastChannels = channels;
 
-    const stemIds = channels.filter((c) => c.id !== "click").map((c) => c.id);
-    this.stemIds = stemIds;
-    const totalFiles = stemIds.length + 1;
-    let loaded = 0;
-
+    const ctx = this.ensureContext();
     const baseMap = new Map<TrackId, AudioBuffer>();
-    await Promise.all([
-      ...stemIds.map(async (id) => {
-        const buf = await this.fetchAndDecode(
-          getTrackAudioUrl(jobId, id, clickSound, timeSignature, clickAccent, metronomeMode, revision, 1.0)
-        );
-        baseMap.set(id, buf);
-        loaded += 1;
-        onLoadProgress?.(loaded, totalFiles);
-      }),
-      (async () => {
-        const buf = await this.fetchAndDecode(
-          getTrackAudioUrl(
-            jobId,
-            "click",
-            clickSound,
-            timeSignature,
-            clickAccent,
-            metronomeMode,
-            revision,
-            1.0
-          )
-        );
-        this.clickBuffers.set(this.currentClickKey, buf);
-        loaded += 1;
-        onLoadProgress?.(loaded, totalFiles);
-      })(),
-    ]);
+    let maxDur = 0;
+
+    for (const id of ["vocals", "drums", "bass", "guitar", "other"] as const) {
+      const buf = this.stereoToAudioBuffer(stems[id]);
+      baseMap.set(id, buf);
+      if (buf.duration > maxDur) maxDur = buf.duration;
+    }
 
     this.stemBuffersBySpeed.set(speedKey(1.0), baseMap);
+    this.currentClickBuffer = this.stereoToAudioBuffer(clickAudio);
 
     this.channelNodes.clear();
     for (const ch of channels) {
@@ -175,98 +119,81 @@ export class StemAudioEngine {
       });
     }
 
-    let maxDur = 0;
-    for (const buf of baseMap.values()) {
-      if (buf.duration > maxDur) maxDur = buf.duration;
-    }
     this.originalDuration = maxDur;
     this.pauseSongOffset = 0;
-
     this.applyMixerState(channels);
     return this.originalDuration;
   }
 
+  /** Instantly hot-swap the click AudioBuffer in real time (even mid-playback). */
+  setClickTrackAudio(clickAudio: StereoAudio): void {
+    const newBuf = this.stereoToAudioBuffer(clickAudio);
+    this.currentClickBuffer = newBuf;
+
+    if (this.isPlaying && this.ctx) {
+      const songPos = this.getCurrentTime();
+      const bufferOffset = songPos / this.currentSpeed;
+      const oldClick = this.activeSources.get("click");
+      if (oldClick) {
+        try {
+          oldClick.stop();
+          oldClick.disconnect();
+        } catch {
+          // ignore
+        }
+        this.activeSources.delete("click");
+      }
+
+      const clickNode = this.channelNodes.get("click");
+      if (clickNode && bufferOffset < newBuf.duration) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = newBuf;
+        src.connect(clickNode.gain);
+        src.start(0, bufferOffset);
+        this.activeSources.set("click", src);
+      }
+    }
+  }
+
   /**
-   * Switch global pitch-preserving practice speed (0.5x .. 2.0x) seamlessly,
-   * keeping canonical song position & playing state intact!
+   * Switch global pitch-preserving practice speed (0.5x .. 2.0x) using browser WSOLA,
+   * caching stretched AudioBuffers per speed and preserving exact song position!
    */
-  async setPlaybackSpeed(
-    speed: number,
-    sound: ClickSound,
-    timeSignature: TimeSignature,
-    accent: ClickAccent,
-    metronomeMode: MetronomeMode,
-    revision = 0
-  ): Promise<void> {
-    if (!this.activeJobId) return;
+  async setPlaybackSpeed(speed: number, clickAudioAtSpeed: StereoAudio): Promise<void> {
+    if (!this.baseStems) return;
     const targetSpeed = Math.max(0.5, Math.min(2.0, Math.round(speed * 20) / 20));
     const sKey = speedKey(targetSpeed);
-    const cKey = makeClickKey(
-      sound,
-      timeSignature,
-      accent,
-      metronomeMode,
-      revision,
-      targetSpeed
-    );
 
-    const mySeq = ++this.speedSeq;
-
-    // 1) Prepare pitch-preserved stems on local backend if not already cached in memory
     if (!this.stemBuffersBySpeed.has(sKey)) {
-      if (Math.abs(targetSpeed - 1.0) >= 0.005) {
-        await preparePlaybackSpeed(this.activeJobId, targetSpeed);
-      }
-      if (mySeq !== this.speedSeq) return;
-
+      // Yield one frame so UI renders loading spinner cleanly before WSOLA pass
+      await new Promise((r) => setTimeout(r, 15));
       const mapForSpeed = new Map<TrackId, AudioBuffer>();
-      await Promise.all(
-        this.stemIds.map(async (id) => {
-          const url = getTrackAudioUrl(
-            this.activeJobId!,
-            id,
-            sound,
-            timeSignature,
-            accent,
-            metronomeMode,
-            revision,
-            targetSpeed
-          );
-          const buf = await this.fetchAndDecode(url);
-          mapForSpeed.set(id, buf);
-        })
-      );
-      if (mySeq !== this.speedSeq) return;
+      for (const id of ["vocals", "drums", "bass", "guitar", "other"] as const) {
+        const stretched = timeStretchStereoPreservePitch(
+          this.baseStems[id],
+          targetSpeed
+        );
+        mapForSpeed.set(id, this.stereoToAudioBuffer(stretched));
+        await new Promise((r) => setTimeout(r, 0));
+      }
       this.stemBuffersBySpeed.set(sKey, mapForSpeed);
     }
 
-    // 2) Ensure scaled crisp click buffer is ready
-    if (!this.clickBuffers.has(cKey)) {
-      const clickUrl = getTrackAudioUrl(
-        this.activeJobId,
-        "click",
-        sound,
-        timeSignature,
-        accent,
-        metronomeMode,
-        revision,
-        targetSpeed
-      );
-      const clickBuf = await this.fetchAndDecode(clickUrl);
-      if (mySeq !== this.speedSeq) return;
-      this.clickBuffers.set(cKey, clickBuf);
-    }
-
-    // 3) Commit new speed seamlessly preserving exact canonical song position!
     const wasPlaying = this.isPlaying;
     const currentSongPos = this.getCurrentTime();
     this.currentSpeed = targetSpeed;
-    this.currentClickKey = cKey;
+    this.currentClickBuffer = this.stereoToAudioBuffer(clickAudioAtSpeed);
     this.pauseSongOffset = currentSongPos;
 
     if (wasPlaying) {
       await this.play(currentSongPos);
     }
+  }
+
+  getStretchedSampleCount(speed: number): number | undefined {
+    const map = this.stemBuffersBySpeed.get(speedKey(speed));
+    const vocals = map?.get("vocals");
+    return vocals ? vocals.length : undefined;
   }
 
   setLoopRegion(region: { start: number; end: number } | null): void {
@@ -278,10 +205,6 @@ export class StemAudioEngine {
       start: Math.max(0, Math.min(this.originalDuration, region.start)),
       end: Math.max(0, Math.min(this.originalDuration, region.end)),
     };
-  }
-
-  getLoopRegion(): { start: number; end: number } | null {
-    return this.loopRegion;
   }
 
   applyMixerState(channels: MixerChannelState[]): void {
@@ -302,62 +225,6 @@ export class StemAudioEngine {
 
       nodes.gain.gain.setTargetAtTime(targetGain, now, 0.012);
       nodes.panner.pan.setTargetAtTime(targetPan, now, 0.012);
-    }
-  }
-
-  async setClickConfig(
-    sound: ClickSound,
-    timeSignature: TimeSignature,
-    accent: ClickAccent,
-    metronomeMode: MetronomeMode,
-    revision = 0,
-    speed?: number
-  ): Promise<void> {
-    const spd = speed !== undefined ? speed : this.currentSpeed;
-    const key = makeClickKey(sound, timeSignature, accent, metronomeMode, revision, spd);
-    if (this.currentClickKey === key && this.clickBuffers.has(key)) return;
-    this.currentClickKey = key;
-
-    if (!this.clickBuffers.has(key) && this.activeJobId) {
-      const url = getTrackAudioUrl(
-        this.activeJobId,
-        "click",
-        sound,
-        timeSignature,
-        accent,
-        metronomeMode,
-        revision,
-        spd
-      );
-      const buf = await this.fetchAndDecode(url);
-      this.clickBuffers.set(key, buf);
-    }
-
-    if (this.currentClickKey !== key) return;
-
-    if (this.isPlaying && this.ctx) {
-      const currentSongPos = this.getCurrentTime();
-      const bufferOffset = currentSongPos / this.currentSpeed;
-      const oldClick = this.activeSources.get("click");
-      if (oldClick) {
-        try {
-          oldClick.stop();
-          oldClick.disconnect();
-        } catch {
-          // ignore
-        }
-        this.activeSources.delete("click");
-      }
-
-      const clickBuf = this.clickBuffers.get(key);
-      const clickNode = this.channelNodes.get("click");
-      if (clickBuf && clickNode && bufferOffset < clickBuf.duration) {
-        const src = this.ctx.createBufferSource();
-        src.buffer = clickBuf;
-        src.connect(clickNode.gain);
-        src.start(0, bufferOffset);
-        this.activeSources.set("click", src);
-      }
     }
   }
 
@@ -389,7 +256,7 @@ export class StemAudioEngine {
     for (const [trackId, nodes] of this.channelNodes.entries()) {
       const buf =
         trackId === "click"
-          ? this.clickBuffers.get(this.currentClickKey)
+          ? this.currentClickBuffer
           : activeStemMap?.get(trackId);
 
       if (!buf || bufferOffset >= buf.duration) continue;
@@ -425,7 +292,6 @@ export class StemAudioEngine {
     }
   }
 
-  /** Returns canonical 1x song timeline position (seconds) regardless of speed. */
   getCurrentTime(): number {
     if (!this.isPlaying || !this.ctx) {
       return this.pauseSongOffset;
@@ -463,9 +329,7 @@ export class StemAudioEngine {
   getChannelLevels(): Record<string, number> {
     const levels: Record<string, number> = {};
     if (!this.isPlaying) {
-      for (const id of this.channelNodes.keys()) {
-        levels[id] = 0;
-      }
+      for (const id of this.channelNodes.keys()) levels[id] = 0;
       return levels;
     }
     for (const [id, nodes] of this.channelNodes.entries()) {
@@ -495,7 +359,8 @@ export class StemAudioEngine {
 
   private clearBuffers(): void {
     this.stemBuffersBySpeed.clear();
-    this.clickBuffers.clear();
+    this.currentClickBuffer = null;
+    this.baseStems = null;
     for (const nodes of this.channelNodes.values()) {
       try {
         nodes.gain.disconnect();

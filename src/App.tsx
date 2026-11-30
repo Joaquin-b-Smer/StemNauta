@@ -9,10 +9,11 @@ import {
   HardDrive,
   Loader2,
   Lock,
+  Music,
   PlusCircle,
   ShieldCheck,
+  Smartphone,
   Sparkles,
-  Zap,
 } from "lucide-react";
 import { Navbar, LocalPrivacyBanner } from "@/components/navbar";
 import { Footer } from "@/components/footer";
@@ -25,24 +26,25 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { formatBytes } from "@/lib/utils";
-import {
-  applyManualTap,
-  applyZoneBpmEdits,
-  deleteJob,
-  downloadExport,
-  fetchHealth,
-  fetchJobStatus,
-  resetMetronomeAuto,
-  startSeparationJob,
-  switchMetronomeMode,
-} from "@/lib/api";
 import { StemAudioEngine } from "@/lib/audio-engine";
+import {
+  checkBrowserCapabilities,
+  separateInBrowser,
+  type BrowserCapabilities,
+  type BrowserSeparationResult,
+  type SeparationProgressEvent,
+} from "@/lib/separateInBrowser";
+import {
+  analyzeBeatsAndTempoInBrowser,
+  applyZoneBpmOverridesInBrowser,
+  buildMetronomeFromTapsInBrowser,
+  synthesizeClickTrackInBrowser,
+} from "@/lib/browser-metronome";
+import { createDemoSongFile, exportAudioInBrowser } from "@/lib/browser-export";
 import type {
   ClickAccent,
   ClickSound,
   ExportFormat,
-  HealthResponse,
-  JobStatus,
   MetronomeData,
   MetronomeMode,
   MixerChannelState,
@@ -116,51 +118,43 @@ export function App() {
     localStorage.setItem("stemnauta-theme", isDark ? "dark" : "light");
   }, [isDark]);
 
-  // Backend health & local hardware status
-  const [health, setHealth] = React.useState<HealthResponse | null>(null);
-  const [backendError, setBackendError] = React.useState<string | null>(null);
+  // 100% browser capability detection (no localhost backend!)
+  const [capabilities, setCapabilities] = React.useState<BrowserCapabilities | null>(
+    null
+  );
 
-  const refreshHealth = React.useCallback(async () => {
-    try {
-      const data = await fetchHealth();
-      setHealth(data);
-      setBackendError(null);
-      return true;
-    } catch {
-      return false;
-    }
+  const refreshCapabilities = React.useCallback(async () => {
+    const caps = await checkBrowserCapabilities();
+    setCapabilities(caps);
   }, []);
 
   React.useEffect(() => {
-    let cancelled = false;
-    let attempt = 0;
+    void refreshCapabilities();
+  }, [refreshCapabilities]);
 
-    const pollHealth = async () => {
-      const ok = await refreshHealth();
-      if (!ok && !cancelled) {
-        attempt += 1;
-        if (attempt > 12) {
-          setBackendError(
-            "No se pudo conectar con el motor local de Python (puerto 8765). Iniciá el servidor local de StemNauta."
-          );
-        }
-        window.setTimeout(pollHealth, 1200);
-      }
-    };
-    void pollHealth();
-    return () => {
-      cancelled = true;
-    };
-  }, [refreshHealth]);
-
-  // Upload & Separation state
+  // Upload & Browser Separation state
   const [view, setView] = React.useState<AppView>("upload");
   const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
   const [uploadError, setUploadError] = React.useState<string | null>(null);
-  const [starting, setStarting] = React.useState(false);
+  const [processing, setProcessing] = React.useState(false);
+  const abortControllerRef = React.useRef<AbortController | null>(null);
 
-  const [job, setJob] = React.useState<JobStatus | null>(null);
-  const [loadingAudioText, setLoadingAudioText] = React.useState<string | null>(null);
+  const [sepProgress, setSepProgress] = React.useState<SeparationProgressEvent>({
+    phase: "decoding",
+    percent: 0,
+    message: "Preparando separación en tu navegador...",
+    etaSeconds: null,
+    downloadingModel: false,
+  });
+
+  // In-memory browser separation result (stems + mix + metronomes)
+  const [sessionResult, setSessionResult] =
+    React.useState<BrowserSeparationResult | null>(null);
+  const [activeMetronome, setActiveMetronome] = React.useState<MetronomeData | null>(
+    null
+  );
+  const vintageMetroRef = React.useRef<MetronomeData | null>(null);
+  const tapMetroRef = React.useRef<MetronomeData | null>(null);
 
   // Mixer & Smart Metronome state
   const engineRef = React.useRef<StemAudioEngine | null>(null);
@@ -169,16 +163,17 @@ export function App() {
   const [timeSignature, setTimeSignature] = React.useState<TimeSignature>("4/4");
   const [clickAccent, setClickAccent] = React.useState<ClickAccent>("accented");
   const [metronomeMode, setMetronomeMode] = React.useState<MetronomeMode>("standard");
-  const [baseAutoMode, setBaseAutoMode] = React.useState<"standard" | "vintage" | "tap">(
-    "standard"
-  );
-  const [clickRevision, setClickRevision] = React.useState<number>(0);
+  const [baseAutoMode, setBaseAutoMode] = React.useState<
+    "standard" | "vintage" | "tap"
+  >("standard");
   const [switchingMode, setSwitchingMode] = React.useState<boolean>(false);
   const [activePreset, setActivePreset] = React.useState<MixerPreset | null>("full");
 
   // Pre-selected AI tempo sections, highlight & single-zone loop
   const [zones, setZones] = React.useState<TempoZoneItem[]>([]);
-  const [highlightedZoneId, setHighlightedZoneId] = React.useState<string | null>(null);
+  const [highlightedZoneId, setHighlightedZoneId] = React.useState<string | null>(
+    null
+  );
   const [loopingZoneId, setLoopingZoneId] = React.useState<string | null>(null);
   const [savingZoneEdit, setSavingZoneEdit] = React.useState<boolean>(false);
 
@@ -203,14 +198,19 @@ export function App() {
 
   // Export state
   const [exportFormat, setExportFormat] = React.useState<ExportFormat>("wav");
-  const [exportingKind, setExportingKind] = React.useState<"mix" | "stems" | null>(null);
-  const [lastExportMessage, setLastExportMessage] = React.useState<string | null>(null);
+  const [exportingKind, setExportingKind] = React.useState<"mix" | "stems" | null>(
+    null
+  );
+  const [lastExportMessage, setLastExportMessage] = React.useState<string | null>(
+    null
+  );
   const [exportError, setExportError] = React.useState<string | null>(null);
 
   // Init & cleanup Web Audio engine
   React.useEffect(() => {
     engineRef.current = new StemAudioEngine();
     return () => {
+      abortControllerRef.current?.abort();
       engineRef.current?.dispose();
       engineRef.current = null;
     };
@@ -237,6 +237,32 @@ export function App() {
     engine.setLoopRegion(null);
   }, [loopingZoneId, zones]);
 
+  // Helper: regenerate & hot-swap click track in browser (< 20ms)
+  const refreshLiveClick = React.useCallback(
+    (
+      metro: MetronomeData,
+      snd: ClickSound,
+      meter: TimeSignature,
+      accent: ClickAccent,
+      spd: number
+    ) => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const targetLen = engine.getStretchedSampleCount(spd);
+      const clickAudio = synthesizeClickTrackInBrowser(
+        metro,
+        44100,
+        snd,
+        meter,
+        accent,
+        spd,
+        targetLen
+      );
+      engine.setClickTrackAudio(clickAudio);
+    },
+    []
+  );
+
   // Real-time playhead, live BPM, dynamic Compás beat-in-bar highlight & VU meters
   React.useEffect(() => {
     if (view !== "mixer") return;
@@ -251,7 +277,7 @@ export function App() {
         setIsPlaying(playing);
         setLevels(engine.getChannelLevels());
 
-        const metro = job?.metronome;
+        const metro = activeMetronome;
         const beats = metro?.beats;
         if (metro && beats && beats.length > 0) {
           let lo = 0;
@@ -286,7 +312,7 @@ export function App() {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [view, job, timeSignature]);
+  }, [view, activeMetronome, timeSignature]);
 
   // Compute live preview BPM from recorded taps
   const tapPreviewBpm = React.useMemo(() => {
@@ -306,9 +332,7 @@ export function App() {
     const engine = engineRef.current;
     const playing = engine?.getPlaying() ?? false;
     setTapTimestamps((prev) => {
-      if (prev.length === 0) {
-        setTapWasLive(playing);
-      }
+      if (prev.length === 0) setTapWasLive(playing);
       const ts =
         (prev.length === 0 ? playing : tapWasLive) && engine
           ? engine.getCurrentTime()
@@ -317,31 +341,30 @@ export function App() {
     });
   }, [tapWasLive]);
 
-  const handleApplyTap = React.useCallback(async () => {
-    if (!job || tapTimestamps.length < 2) return;
+  const handleApplyTap = React.useCallback(() => {
+    if (!sessionResult || tapTimestamps.length < 2) return;
     setSwitchingMode(true);
     try {
-      const updated = await applyManualTap(
-        job.job_id,
+      const updated = buildMetronomeFromTapsInBrowser(
         tapTimestamps,
+        sessionResult.duration,
+        sessionResult.mixStereo.left.length,
         tapWasLive,
         timeSignature
       );
-      const nextRev = clickRevision + 1;
-      setClickRevision(nextRev);
+      tapMetroRef.current = updated;
+      setActiveMetronome(updated);
       setMetronomeMode("tap");
       setBaseAutoMode("tap");
       setTapCapturing(false);
       setTapTimestamps([]);
-      setJob((prev) => (prev ? { ...prev, metronome: updated } : prev));
-      setZones(buildAutoZonesFromMetronome(updated, duration || job.duration));
+      setZones(buildAutoZonesFromMetronome(updated, sessionResult.duration));
       setLiveBpm(updated.avg_bpm);
-      await engineRef.current?.setClickConfig(
+      refreshLiveClick(
+        updated,
         clickSound,
         timeSignature,
         clickAccent,
-        "tap",
-        nextRev,
         playbackSpeed
       );
     } catch (err) {
@@ -352,15 +375,14 @@ export function App() {
       setSwitchingMode(false);
     }
   }, [
-    job,
+    sessionResult,
     tapTimestamps,
     tapWasLive,
     timeSignature,
-    clickRevision,
-    duration,
     clickSound,
     clickAccent,
     playbackSpeed,
+    refreshLiveClick,
   ]);
 
   // Spacebar: records TAP when tapCapturing is ON, otherwise toggles Play/Pause
@@ -376,7 +398,7 @@ export function App() {
           handleRecordTap();
         } else if (e.code === "Enter" && tapTimestamps.length >= 2) {
           e.preventDefault();
-          void handleApplyTap();
+          handleApplyTap();
         } else if (e.code === "Escape") {
           setTapCapturing(false);
           setTapTimestamps([]);
@@ -401,140 +423,119 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [view, tapCapturing, tapTimestamps.length, handleRecordTap, handleApplyTap]);
 
-  // Poll separation job until completion or error
-  React.useEffect(() => {
-    if (view !== "processing" || !job?.job_id) return;
-    let active = true;
-
-    const poll = async () => {
-      try {
-        const status = await fetchJobStatus(job.job_id);
-        if (!active) return;
-        setJob(status);
-
-        if (status.status === "completed") {
-          void refreshHealth();
-          const detectedMeter: TimeSignature =
-            status.metronome?.detected_time_signature ?? "4/4";
-
-          const initChannels: MixerChannelState[] = status.tracks.map((tr) => ({
-            id: tr.id,
-            label: tr.label,
-            subtitle: tr.subtitle,
-            export_name: tr.export_name,
-            is_click: tr.is_click,
-            volume: tr.is_click ? 0.75 : 1.0,
-            pan: 0,
-            muted: false,
-            solo: false,
-          }));
-          setChannels(initChannels);
-          setClickSound("palito");
-          setTimeSignature(detectedMeter);
-          setClickAccent("accented");
-          setMetronomeMode("standard");
-          setBaseAutoMode("standard");
-          setClickRevision(0);
-          setPlaybackSpeed(1.0);
-          setExportSpeedMode("current");
-          setActivePreset("full");
-          setHighlightedZoneId(null);
-          setLoopingZoneId(null);
-          setTapCapturing(false);
-          setTapTimestamps([]);
-          setLiveBpm(status.metronome?.avg_bpm ?? 120);
-          setLoadingAudioText("Cargando las 5 pistas y el Click en el mezclador...");
-
-          const engine = engineRef.current;
-          let finalDur = status.duration;
-          if (engine) {
-            const loadedDur = await engine.loadJobTracks(
-              status.job_id,
-              initChannels,
-              "palito",
-              detectedMeter,
-              "accented",
-              "standard",
-              0,
-              (done, total) => {
-                if (active) {
-                  setLoadingAudioText(
-                    `Cargando pistas estéreo en memoria local (${done}/${total})...`
-                  );
-                }
-              }
-            );
-            if (!active) return;
-            finalDur = loadedDur || status.duration;
-            setDuration(finalDur);
-          }
-          setZones(buildAutoZonesFromMetronome(status.metronome, finalDur));
-          setLoadingAudioText(null);
-          setView("mixer");
-          return;
-        }
-
-        if (status.status === "error") {
-          setUploadError(status.error || status.message);
-          setView("upload");
-          return;
-        }
-
-        window.setTimeout(poll, 700);
-      } catch (err) {
-        if (!active) return;
-        setUploadError(
-          err instanceof Error ? err.message : "Error consultando el proceso local."
-        );
-        setView("upload");
-      }
-    };
-
-    const timer = window.setTimeout(poll, 450);
-    return () => {
-      active = false;
-      window.clearTimeout(timer);
-    };
-  }, [view, job?.job_id, refreshHealth]);
-
-  const handleStartSeparation = async () => {
-    if (!selectedFile) return;
+  const runBrowserSeparation = async (fileToProcess: File) => {
     setUploadError(null);
     setLastExportMessage(null);
     setExportError(null);
-    setStarting(true);
+    setProcessing(true);
+    setView("processing");
+    setSepProgress({
+      phase: "decoding",
+      percent: 2,
+      message: "Decodificando audio en tu navegador...",
+      etaSeconds: null,
+      downloadingModel: false,
+    });
+
+    engineRef.current?.stop();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
 
     try {
-      if (job?.job_id) {
-        void deleteJob(job.job_id);
-      }
-      engineRef.current?.stop();
-
-      const res = await startSeparationJob(selectedFile);
-      setJob({
-        job_id: res.job_id,
-        filename: selectedFile.name,
-        status: "queued",
-        stage: "queued",
-        message: "Iniciando separación local en 5 pistas con Demucs...",
-        progress: 2,
-        eta_seconds: null,
-        downloading_model: false,
-        duration: 0,
-        waveform: [],
-        tracks: [],
-        metronome: null,
-        device: health?.device ?? null,
-        error: null,
+      const result = await separateInBrowser(fileToProcess, {
+        signal: controller.signal,
+        onProgress: (evt) => setSepProgress(evt),
       });
-      setView("processing");
-    } catch (err) {
-      setUploadError(
-        err instanceof Error ? err.message : "No se pudo iniciar la separación."
+
+      void refreshCapabilities();
+
+      const detectedMeter: TimeSignature =
+        result.metronomeStandard.detected_time_signature ?? "4/4";
+
+      const initChannels: MixerChannelState[] = result.tracks.map((tr) => ({
+        id: tr.id,
+        label: tr.label,
+        subtitle: tr.subtitle,
+        export_name: tr.export_name,
+        is_click: tr.is_click,
+        volume: tr.is_click ? 0.75 : 1.0,
+        pan: 0,
+        muted: false,
+        solo: false,
+      }));
+
+      const initialClick = synthesizeClickTrackInBrowser(
+        result.metronomeStandard,
+        44100,
+        "palito",
+        detectedMeter,
+        "accented",
+        1.0,
+        result.stems.vocals.left.length
       );
+
+      engineRef.current?.loadInMemoryTracks(
+        result.stems,
+        initialClick,
+        initChannels
+      );
+
+      vintageMetroRef.current = null;
+      tapMetroRef.current = null;
+      setSessionResult(result);
+      setActiveMetronome(result.metronomeStandard);
+      setChannels(initChannels);
+      setClickSound("palito");
+      setTimeSignature(detectedMeter);
+      setClickAccent("accented");
+      setMetronomeMode("standard");
+      setBaseAutoMode("standard");
+      setPlaybackSpeed(1.0);
+      setExportSpeedMode("current");
+      setActivePreset("full");
+      setHighlightedZoneId(null);
+      setLoopingZoneId(null);
+      setTapCapturing(false);
+      setTapTimestamps([]);
+      setDuration(result.duration);
+      setCurrentTime(0);
+      setIsPlaying(false);
+      setLiveBpm(result.metronomeStandard.avg_bpm);
+      setZones(
+        buildAutoZonesFromMetronome(result.metronomeStandard, result.duration)
+      );
+      setView("mixer");
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setUploadError("Separación cancelada.");
+      } else {
+        setUploadError(
+          err instanceof Error
+            ? err.message
+            : "Ocurrió un error al separar el audio en el navegador."
+        );
+      }
+      setView("upload");
     } finally {
-      setStarting(false);
+      abortControllerRef.current = null;
+      setProcessing(false);
     }
+  };
+
+  const handleStartSeparation = () => {
+    if (!selectedFile || processing) return;
+    void runBrowserSeparation(selectedFile);
+  };
+
+  const handleTestWithDemoSong = () => {
+    if (processing) return;
+    const demoFile = createDemoSongFile();
+    setSelectedFile(demoFile);
+    void runBrowserSeparation(demoFile);
+  };
+
+  const handleCancelSeparation = () => {
+    abortControllerRef.current?.abort();
   };
 
   const handleResetToUpload = () => {
@@ -607,94 +608,120 @@ export function App() {
 
   const handleClickSoundChange = (snd: ClickSound) => {
     setClickSound(snd);
-    void engineRef.current?.setClickConfig(
-      snd,
-      timeSignature,
-      clickAccent,
-      metronomeMode,
-      clickRevision,
-      playbackSpeed
-    );
+    if (activeMetronome) {
+      refreshLiveClick(
+        activeMetronome,
+        snd,
+        timeSignature,
+        clickAccent,
+        playbackSpeed
+      );
+    }
   };
 
   const handleTimeSignatureChange = (meter: TimeSignature) => {
     setTimeSignature(meter);
-    void engineRef.current?.setClickConfig(
-      clickSound,
-      meter,
-      clickAccent,
-      metronomeMode,
-      clickRevision,
-      playbackSpeed
-    );
+    if (activeMetronome) {
+      refreshLiveClick(
+        activeMetronome,
+        clickSound,
+        meter,
+        clickAccent,
+        playbackSpeed
+      );
+    }
   };
 
   const handleClickAccentChange = (accent: ClickAccent) => {
     setClickAccent(accent);
-    void engineRef.current?.setClickConfig(
-      clickSound,
-      timeSignature,
-      accent,
-      metronomeMode,
-      clickRevision,
-      playbackSpeed
-    );
+    if (activeMetronome) {
+      refreshLiveClick(
+        activeMetronome,
+        clickSound,
+        timeSignature,
+        accent,
+        playbackSpeed
+      );
+    }
   };
 
-  // Global Practice Speed handler (0.5x .. 2.0x, pitch-preserving across entire song)
+  // Global Practice Speed handler (0.5x .. 2.0x, pitch-preserving WSOLA in browser!)
   const handlePlaybackSpeedChange = async (nextSpeed: number) => {
     const rounded = Math.max(0.5, Math.min(2.0, Math.round(nextSpeed * 20) / 20));
     setPlaybackSpeed(rounded);
-    if (!job || !engineRef.current) return;
+    if (!sessionResult || !activeMetronome || !engineRef.current) return;
     setChangingSpeed(true);
     setExportError(null);
     try {
-      await engineRef.current.setPlaybackSpeed(
-        rounded,
+      const expectedSamples = Math.max(
+        1,
+        Math.round(sessionResult.stems.vocals.left.length / rounded)
+      );
+      const clickAtSpeed = synthesizeClickTrackInBrowser(
+        activeMetronome,
+        44100,
         clickSound,
         timeSignature,
         clickAccent,
-        metronomeMode,
-        clickRevision
+        rounded,
+        expectedSamples
       );
+      await engineRef.current.setPlaybackSpeed(rounded, clickAtSpeed);
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : "No se pudo cambiar la velocidad global."
+        err instanceof Error
+          ? err.message
+          : "No se pudo cambiar la velocidad global."
       );
     } finally {
       setChangingSpeed(false);
     }
   };
 
-  // Toggle "Modo tema viejo / sin metrónomo"
+  // Toggle "Modo tema viejo / sin metrónomo" in browser
   const handleToggleVintageMode = async () => {
-    if (!job || switchingMode) return;
+    if (!sessionResult || switchingMode) return;
     const nextAuto: "standard" | "vintage" =
       baseAutoMode === "vintage" ? "standard" : "vintage";
     setSwitchingMode(true);
     setExportError(null);
+    await new Promise((r) => setTimeout(r, 15));
+
     try {
-      const updated = await switchMetronomeMode(job.job_id, nextAuto);
-      const nextRev = clickRevision + 1;
-      setClickRevision(nextRev);
+      let nextMetro: MetronomeData;
+      if (nextAuto === "vintage") {
+        if (!vintageMetroRef.current) {
+          vintageMetroRef.current = analyzeBeatsAndTempoInBrowser(
+            sessionResult.mixStereo,
+            sessionResult.stems.drums,
+            sessionResult.stems.bass,
+            true
+          );
+        }
+        nextMetro = vintageMetroRef.current;
+      } else {
+        nextMetro = sessionResult.metronomeStandard;
+      }
+
       setBaseAutoMode(nextAuto);
       setMetronomeMode(nextAuto);
-      setJob((prev) => (prev ? { ...prev, metronome: updated } : prev));
-      setZones(buildAutoZonesFromMetronome(updated, duration || job.duration));
+      setActiveMetronome(nextMetro);
+      setZones(buildAutoZonesFromMetronome(nextMetro, sessionResult.duration));
       setHighlightedZoneId(null);
       setLoopingZoneId(null);
-      setLiveBpm(updated.avg_bpm);
-      await engineRef.current?.setClickConfig(
+      setLiveBpm(nextMetro.avg_bpm);
+      refreshLiveClick(
+        nextMetro,
         clickSound,
         timeSignature,
         clickAccent,
-        nextAuto,
-        nextRev,
         playbackSpeed
       );
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : "No se pudo cambiar el modo de detección."
+        err instanceof Error
+          ? err.message
+          : "No se pudo cambiar el modo de detección."
       );
     } finally {
       setSwitchingMode(false);
@@ -735,15 +762,21 @@ export function App() {
   };
 
   // Saving BPM edit -> updates chip to "Editado", recalculates click ONLY in that section!
-  const handleSaveZoneBpm = async (targetZone: TempoZoneItem, newBpm: number) => {
-    if (!job) return;
+  const handleSaveZoneBpm = (targetZone: TempoZoneItem, newBpm: number) => {
+    if (!sessionResult) return;
     setSavingZoneEdit(true);
     setExportError(null);
-
     try {
       const updatedZones: TempoZoneItem[] = zones.map((z) =>
         z.id === targetZone.id ? { ...z, bpm: newBpm, edited: true } : z
       );
+
+      const baseMetro =
+        baseAutoMode === "vintage" && vintageMetroRef.current
+          ? vintageMetroRef.current
+          : baseAutoMode === "tap" && tapMetroRef.current
+            ? tapMetroRef.current
+            : sessionResult.metronomeStandard;
 
       const editedPayload = updatedZones
         .filter((z) => z.edited)
@@ -754,26 +787,21 @@ export function App() {
           bpm: z.bpm,
         }));
 
-      const updatedMetro = await applyZoneBpmEdits(
-        job.job_id,
-        baseAutoMode,
+      const updatedMetro = applyZoneBpmOverridesInBrowser(
+        baseMetro,
         editedPayload
       );
 
-      const nextRev = clickRevision + 1;
       setZones(updatedZones);
       setHighlightedZoneId(targetZone.id);
       setMetronomeMode("custom");
-      setClickRevision(nextRev);
-      setJob((prev) => (prev ? { ...prev, metronome: updatedMetro } : prev));
+      setActiveMetronome(updatedMetro);
       setLiveBpm(newBpm);
-
-      await engineRef.current?.setClickConfig(
+      refreshLiveClick(
+        updatedMetro,
         clickSound,
         timeSignature,
         clickAccent,
-        "custom",
-        nextRev,
         playbackSpeed
       );
     } catch (err) {
@@ -786,41 +814,26 @@ export function App() {
   };
 
   // Reset all manual BPM edits & TAP back to automatic detection
-  const handleResetAutoMetronome = async () => {
-    if (!job) return;
-    setSwitchingMode(true);
-    setExportError(null);
-    try {
-      const restored = await resetMetronomeAuto(job.job_id);
-      const nextRev = clickRevision + 1;
-      setClickRevision(nextRev);
-      setBaseAutoMode("standard");
-      setMetronomeMode("standard");
-      setTapCapturing(false);
-      setTapTimestamps([]);
-      setHighlightedZoneId(null);
-      setLoopingZoneId(null);
-      engineRef.current?.setLoopRegion(null);
-      setJob((prev) => (prev ? { ...prev, metronome: restored } : prev));
-      setZones(buildAutoZonesFromMetronome(restored, duration || job.duration));
-      setLiveBpm(restored.avg_bpm);
-      await engineRef.current?.setClickConfig(
-        clickSound,
-        timeSignature,
-        clickAccent,
-        "standard",
-        nextRev,
-        playbackSpeed
-      );
-    } catch (err) {
-      setExportError(
-        err instanceof Error
-          ? err.message
-          : "No se pudo restablecer la detección automática."
-      );
-    } finally {
-      setSwitchingMode(false);
-    }
+  const handleResetAutoMetronome = () => {
+    if (!sessionResult) return;
+    const restored = sessionResult.metronomeStandard;
+    setBaseAutoMode("standard");
+    setMetronomeMode("standard");
+    setTapCapturing(false);
+    setTapTimestamps([]);
+    setHighlightedZoneId(null);
+    setLoopingZoneId(null);
+    engineRef.current?.setLoopRegion(null);
+    setActiveMetronome(restored);
+    setZones(buildAutoZonesFromMetronome(restored, sessionResult.duration));
+    setLiveBpm(restored.avg_bpm);
+    refreshLiveClick(
+      restored,
+      clickSound,
+      timeSignature,
+      clickAccent,
+      playbackSpeed
+    );
   };
 
   const handlePlayPause = () => {
@@ -846,30 +859,25 @@ export function App() {
   };
 
   const handleExport = async (kind: "mix" | "stems") => {
-    if (!job) return;
+    if (!sessionResult || !activeMetronome) return;
     setExportingKind(kind);
     setExportError(null);
     setLastExportMessage(null);
 
     try {
-      const fallback =
-        kind === "stems"
-          ? `stemnauta_pistas_${exportFormat}.zip`
-          : `stemnauta_mezcla.${exportFormat}`;
-
       const effectiveSpeed = exportSpeedMode === "current" ? playbackSpeed : 1.0;
-      const savedName = await downloadExport(
-        job.job_id,
+      const savedName = await exportAudioInBrowser({
         kind,
-        exportFormat,
+        originalFilename: sessionResult.filename,
+        format: exportFormat,
         clickSound,
         timeSignature,
         clickAccent,
-        metronomeMode,
-        effectiveSpeed,
+        speed: effectiveSpeed,
         channels,
-        fallback
-      );
+        baseStems: sessionResult.stems,
+        metronome: activeMetronome,
+      });
 
       setLastExportMessage(
         kind === "stems"
@@ -885,14 +893,12 @@ export function App() {
     }
   };
 
-  const modelInfo = health?.models?.model;
   const currentStep = view === "upload" ? 1 : view === "processing" ? 2 : 3;
   const hasManualEdits =
     metronomeMode === "custom" ||
     metronomeMode === "tap" ||
     zones.some((z) => z.edited);
 
-  // Determine the section currently playing at `currentTime` for the main BPM display
   const currentSection = React.useMemo(() => {
     if (zones.length === 0) return null;
     for (let i = zones.length - 1; i >= 0; i--) {
@@ -904,13 +910,14 @@ export function App() {
   }, [zones, currentTime]);
 
   const displayBpm = currentSection ? currentSection.bpm : liveBpm;
+  const wasmBlocked = capabilities !== null && !capabilities.wasmSupported;
 
   return (
     <div className="flex min-h-screen flex-col">
       <Navbar
         isDark={isDark}
         onToggleTheme={() => setIsDark((v) => !v)}
-        device={health?.device ?? job?.device ?? null}
+        device={sessionResult?.device ?? capabilities?.deviceInfo ?? null}
         onResetHome={view === "mixer" ? handleResetToUpload : undefined}
       />
       <LocalPrivacyBanner />
@@ -926,7 +933,7 @@ export function App() {
                 <div className="lg:col-span-6">
                   <div className="inline-flex items-center gap-2 rounded-full border border-[#FACC15]/35 bg-[#FACC15]/10 px-3.5 py-1 text-xs font-semibold text-[#A16207] dark:text-[#FACC15]">
                     <Sparkles className="h-3.5 w-3.5" />
-                    Familia JoApps • Aplicación Web 100% Local
+                    Familia JoApps • Aplicación Web 100% en tu Navegador
                   </div>
 
                   <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-foreground sm:text-5xl sm:leading-[1.1]">
@@ -939,11 +946,11 @@ export function App() {
 
                   <p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">
                     <strong className="text-foreground">
-                      Tu música nunca sale de tu equipo.
+                      Tu audio nunca sale de tu dispositivo. Se procesa en tu computadora.
                     </strong>{" "}
                     Separá Voz, Batería, Bajo, Guitarra y Otros (Piano, sintes y efectos) con
-                    Demucs en local, detectá tempo variable y compás (4/4, 3/4, 6/8), paneá
-                    cada pista en estéreo y descargá el ZIP o tu mezcla exacta.
+                    Demucs en WebAssembly, detectá tempo variable y compás (4/4, 3/4, 6/8),
+                    paneá cada pista en estéreo y descargá el ZIP o tu mezcla exacta.
                   </p>
 
                   <div className="mt-6 flex flex-wrap gap-2.5 text-xs font-medium text-muted-foreground">
@@ -953,15 +960,11 @@ export function App() {
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
                       <Lock className="h-4 w-4 text-[#FACC15]" />
-                      100% Local y Offline
+                      100% Navegador • Sin Servidor
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
-                      {health?.device?.is_gpu ? (
-                        <Zap className="h-4 w-4 text-[#FACC15]" />
-                      ) : (
-                        <Cpu className="h-4 w-4 text-[#FACC15]" />
-                      )}
-                      {health?.device ? health.device.label : "Detectando GPU / CPU..."}
+                      <Cpu className="h-4 w-4 text-[#FACC15]" />
+                      {capabilities?.deviceInfo.label ?? "WebAssembly local"}
                     </span>
                   </div>
                 </div>
@@ -974,7 +977,7 @@ export function App() {
                         setUploadError(null);
                       }}
                       selectedFile={selectedFile}
-                      disabled={starting}
+                      disabled={processing}
                     />
 
                     {selectedFile && (
@@ -994,7 +997,7 @@ export function App() {
                           Separación fija en 5 pistas + Metrónomo Click
                         </span>
                         <Badge variant="default" className="text-[10px]">
-                          Demucs Local
+                          Demucs ONNX Web
                         </Badge>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1019,23 +1022,51 @@ export function App() {
                     <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-border/70 bg-secondary/40 px-3 py-2 text-[11px] text-muted-foreground">
                       <span className="inline-flex items-center gap-1.5">
                         <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
-                        {modelInfo?.cached ? (
+                        {capabilities?.modelCached ? (
                           <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                            Modelo Demucs ya descargado localmente • Listo 100% offline
+                            Modelo de IA guardado en tu navegador • Listo 100% offline
                           </span>
                         ) : (
                           <span>
                             Primera vez: descarga única del modelo Demucs (~
-                            {modelInfo?.approx_mb ?? 175} MB), después funciona 100% offline
+                            {capabilities?.approxModelMb ?? 130} MB), luego queda guardado en tu
+                            navegador
                           </span>
                         )}
                       </span>
                     </div>
 
-                    {backendError && (
+                    {/* Compatibility notices (mobile / single-thread / no WASM) */}
+                    {capabilities?.isMobile && (
                       <div className="mt-3 flex items-start gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 p-3 text-xs text-amber-700 dark:text-[#FACC15]">
+                        <Smartphone className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>
+                          Estás en un celular: la separación por IA funciona, pero puede ser
+                          lenta o requerir archivos cortos. Para temas largos recomendamos usar
+                          una PC.
+                        </span>
+                      </div>
+                    )}
+
+                    {capabilities &&
+                      capabilities.wasmSupported &&
+                      !capabilities.multithreadingSupported && (
+                        <div className="mt-3 flex items-start gap-2 rounded-xl border border-border bg-secondary/50 p-2.5 text-[11px] text-muted-foreground">
+                          <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
+                          <span>
+                            Modo compatible de 1 hilo (sin SharedArrayBuffer). Funcionará igual
+                            de preciso, aunque un poco más lento.
+                          </span>
+                        </div>
+                      )}
+
+                    {wasmBlocked && (
+                      <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-500">
                         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                        <span>{backendError}</span>
+                        <span>
+                          Tu navegador no soporta WebAssembly (WASM). Actualizá Chrome, Edge,
+                          Firefox o Safari para separar pistas localmente.
+                        </span>
                       </div>
                     )}
 
@@ -1046,31 +1077,40 @@ export function App() {
                       </div>
                     )}
 
-                    <Button
-                      type="button"
-                      size="lg"
-                      disabled={!selectedFile || starting || !health}
-                      onClick={handleStartSeparation}
-                      className="mt-4 w-full text-sm font-extrabold"
-                    >
-                      {starting ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Iniciando separación local...
-                        </>
-                      ) : !health ? (
-                        <>
-                          <Loader2 className="h-4 w-4 animate-spin" />
-                          Iniciando motor local Demucs...
-                        </>
-                      ) : (
-                        <>
-                          <AudioWaveform className="h-4 w-4" />
-                          Separar en 5 pistas y detectar metrónomo
-                          <ArrowRight className="h-4 w-4" />
-                        </>
-                      )}
-                    </Button>
+                    <div className="mt-4 flex flex-col gap-2">
+                      <Button
+                        type="button"
+                        size="lg"
+                        disabled={!selectedFile || processing || wasmBlocked}
+                        onClick={handleStartSeparation}
+                        className="w-full text-sm font-extrabold"
+                      >
+                        {processing ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            Procesando en tu computadora...
+                          </>
+                        ) : (
+                          <>
+                            <AudioWaveform className="h-4 w-4" />
+                            Separar en 5 pistas y detectar metrónomo
+                            <ArrowRight className="h-4 w-4" />
+                          </>
+                        )}
+                      </Button>
+
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={processing || wasmBlocked}
+                        onClick={handleTestWithDemoSong}
+                        className="w-full border-[#FACC15]/35 text-xs font-bold hover:border-[#FACC15] hover:bg-[#FACC15]/10"
+                      >
+                        <Music className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
+                        Probar ahora con audio de ejemplo corto (8 seg • 120 BPM)
+                      </Button>
+                    </div>
                   </Card>
                 </div>
               </div>
@@ -1086,17 +1126,17 @@ export function App() {
                 {
                   step: "Paso 1",
                   title: "Subí tu canción",
-                  desc: "Compatible con MP3, WAV, FLAC y M4A. Procesado 100% en tu propio equipo.",
+                  desc: "Compatible con MP3, WAV, FLAC y M4A. Tu audio nunca sale de tu dispositivo.",
                 },
                 {
                   step: "Paso 2",
                   title: "Separar en 5 pistas",
-                  desc: "Voz, Batería, Bajo, Guitarra y Otros (piano, sintes y efectos) con Demucs + GPU/CPU.",
+                  desc: "Voz, Batería, Bajo, Guitarra y Otros con Demucs ONNX directamente en tu navegador.",
                 },
                 {
                   step: "Paso 3",
                   title: "Mezclar + Click + Pan",
-                  desc: "Tempo real variable, compás (4/4, 3/4, 6/8), acentuación, Mute, Solo, Volumen y Paneo L/R.",
+                  desc: "Tempo real variable, compás, velocidad de práctica sin cambiar el tono, Mute, Solo y Pan L/R.",
                 },
                 {
                   step: "Paso 4",
@@ -1123,28 +1163,26 @@ export function App() {
           </section>
         )}
 
-        {/* Processing View */}
-        {view === "processing" && job && (
+        {/* Processing View (2-Phase Real Progress + Cancel) */}
+        {view === "processing" && (
           <section className="mx-auto max-w-7xl px-4 py-12 sm:px-6 lg:px-8">
-            <SeparationPanel job={job} />
-            {loadingAudioText && (
-              <div className="mx-auto mt-4 flex max-w-3xl items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                {loadingAudioText}
-              </div>
-            )}
+            <SeparationPanel
+              filename={selectedFile?.name ?? "cancion.mp3"}
+              progress={sepProgress}
+              device={capabilities?.deviceInfo ?? null}
+              onCancel={handleCancelSeparation}
+            />
           </section>
         )}
 
         {/* Full Studio Mixer & Export View */}
-        {view === "mixer" && job && (
+        {view === "mixer" && sessionResult && activeMetronome && (
           <section className="mx-auto max-w-7xl space-y-6 px-4 pt-6 sm:px-6 lg:px-8">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="local" className="py-1 text-xs">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  5 pistas separadas localmente
-                  {job.elapsed_seconds ? ` en ${job.elapsed_seconds}s` : ""}
+                  5 pistas separadas en tu navegador en {sessionResult.elapsedSeconds}s
                 </Badge>
                 <Badge variant="outline" className="py-1 text-xs">
                   <Disc3 className="h-3.5 w-3.5 text-[#FACC15]" />
@@ -1165,12 +1203,12 @@ export function App() {
             </div>
 
             <TransportBar
-              filename={job.filename}
+              filename={sessionResult.filename}
               isPlaying={isPlaying}
               currentTime={currentTime}
-              duration={duration || job.duration}
-              waveform={job.waveform}
-              metronome={job.metronome}
+              duration={duration || sessionResult.duration}
+              waveform={sessionResult.waveform}
+              metronome={activeMetronome}
               timeSignature={timeSignature}
               clickAccent={clickAccent}
               activeBeatInBar={activeBeatInBar}
@@ -1190,8 +1228,8 @@ export function App() {
               onClickZoneChip={handleClickZoneChip}
               onToggleLoopZone={handleToggleLoopZone}
               onStopLoop={handleStopLoop}
-              onSaveZoneBpm={(z, bpm) => void handleSaveZoneBpm(z, bpm)}
-              onResetAuto={() => void handleResetAutoMetronome()}
+              onSaveZoneBpm={handleSaveZoneBpm}
+              onResetAuto={handleResetAutoMetronome}
             />
 
             <MixerBoard
@@ -1199,7 +1237,7 @@ export function App() {
               clickSound={clickSound}
               timeSignature={timeSignature}
               detectedTimeSignature={
-                job.metronome?.detected_time_signature ?? "4/4"
+                activeMetronome.detected_time_signature ?? "4/4"
               }
               clickAccent={clickAccent}
               metronomeMode={metronomeMode}
@@ -1222,12 +1260,12 @@ export function App() {
                 setTapCapturing(true);
               }}
               onRecordTap={handleRecordTap}
-              onApplyTap={() => void handleApplyTap()}
+              onApplyTap={handleApplyTap}
               onCancelTapCapture={() => {
                 setTapCapturing(false);
                 setTapTimestamps([]);
               }}
-              onRestoreAutoMetronome={() => void handleResetAutoMetronome()}
+              onRestoreAutoMetronome={handleResetAutoMetronome}
               onChannelChange={handleChannelChange}
               onToggleMute={handleToggleMute}
               onToggleSolo={handleToggleSolo}

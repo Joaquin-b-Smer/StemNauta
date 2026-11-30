@@ -1,45 +1,31 @@
 # StemNauta by JoApps (Familia JoApps)
 
-Aplicación **web** de la familia **JoApps** (como PDFNauta) que separa cualquier canción en **5 pistas fijas** con **Demucs** y le agrega un **metrónomo inteligente** con detección de tempo variable, compás y acentuación, usando **100% los recursos locales de tu equipo**.
+Aplicación web **100% en el navegador (sin servidor backend)** que separa canciones en **5 pistas fijas** con **Demucs ONNX (WebAssembly)** y agrega **metrónomo inteligente**, **velocidad de práctica sin cambiar el tono** y **exportación WAV/MP3/ZIP estéreo**, usando exclusivamente la CPU/RAM del usuario.
 
-> **Tu música nunca sale de tu equipo.** Todo el procesamiento es 100% local y offline. Ningún audio se sube a ningún servidor.
+> **Tu audio nunca sale de tu dispositivo. Se procesa en tu computadora.** Cero servidores, cero costos de backend, 100% estática para **Cloudflare Pages**.
 
-## Funcionalidades
+## Cómo funciona la IA en el navegador
 
-1. **Separación fija en 5 pistas con Demucs (local)**:
-   - Formatos soportados: **MP3, WAV, FLAC, M4A**.
-   - **Siempre 5 pistas fijas**: **Voz**, **Batería**, **Bajo**, **Guitarra**, **Otros** (Piano, Sintetizadores, Efectos y todo lo demás).
-   - Barra de progreso con tiempo estimado restante (ETA) y uso automático de **GPU** (CUDA / Apple MPS) o **CPU**.
-   - La primera vez descarga el modelo Demucs una sola vez (~175 MB); luego funciona **100% offline**.
+- Usa `onnxruntime-web` (WASM + SIMD + multithreading automático con `SharedArrayBuffer` cuando está disponible, con fallback seguro de 1 hilo) dentro de un **Web Worker** para no congelar la interfaz.
+- **Modelo Demucs ONNX (`htdemucs_6s_fp16weights.onnx`, ~130 MB)**:
+  - Por defecto se descarga automáticamente una única vez desde Hugging Face (`StemSplitio/htdemucs-6s-onnx`) con barra de progreso real y queda cacheado en **IndexedDB** para usos posteriores 100% offline.
+  - Opcionalmente, podés alojar el archivo localmente en `public/models/demucs.onnx` (si existe, la app lo usa antes que el CDN).
 
-2. **Metrónomo Inteligente**:
-   - Detección real de tempo con beat tracking, incluyendo **cambios de tempo** (no un BPM fijo).
-   - Detección automática del **compás** (**4/4**, **3/4**, **6/8**) con cambio manual en tiempo real.
-   - Pista **Click** integrada al mezclador (`Voz`, `Batería`, `Bajo`, `Guitarra`, `Otros`, `Click`).
-   - **Sonidos del click**: **Palito**, **Campana en el 1**, **Shaker**.
-   - **Acentuación del click**: **Acentuado** (tiempo 1 distinto), **Sin acentuación** (constante), **Solo tiempo 1**.
-   - Activar / desactivar click y volumen independiente.
-
-3. **Mezclador Multipista + Paneo Estéreo (L / R)**:
-   - 6 canales: **Voz, Batería, Bajo, Guitarra, Otros, Click**.
-   - Por canal: **Mute (M)**, **Solo (S)**, fader de **Volumen** y **Paneo L / R (-100 a +100)** con lectura (`Pan: L 40` / `Pan: Centro` / `Pan: R 70`) y botones rápidos (**Solo Izq.**, **Centro**, **Solo Der.**).
-   - Botones rápidos: **Karaoke**, **Practicar Batería**, **Practicar Bajo**, **Practicar Guitarra** y **Mezcla completa**.
-   - **Lo que escuchás en el mezclador es exactamente lo que descargás.**
-
-4. **Descargas en WAV y MP3 Estéreo**:
-   - **Opción A — Pistas individuales (ZIP)**: `voz`, `bateria`, `bajo`, `guitarra`, `otros`, `click_metronomo`, respetando volumen y paneo en estéreo.
-   - **Opción B — Mezcla actual**: un solo archivo estéreo con exactamente Mute, Solo, volúmenes, paneo y Click aplicados, con **normalización automática** anti-saturación.
-
----
-
-## Cómo iniciar la aplicación web local
+## Desarrollo local
 
 ```bash
-# Modo desarrollo (Vite + motor local Demucs):
+npm install
 npm run dev
-# Abrí http://localhost:5173 en tu navegador
-
-# Modo producción (compila y sirve la web desde el servidor local):
-npm start
-# Abrí http://127.0.0.1:8765 en tu navegador
 ```
+
+Abrí `http://localhost:5173`. No necesitás Python ni ningún servidor backend.
+
+## Build estático para Cloudflare Pages
+
+```bash
+npm run build
+```
+
+- **Build command:** `npm run build`
+- **Build output directory:** `dist`
+- Incluye `public/_headers` (`Cross-Origin-Opener-Policy: same-origin` + `Cross-Origin-Embedder-Policy: credentialless`) para habilitar multithreading WASM y descargas CORS desde Hugging Face, manteniendo todos los archivos estáticos por debajo del límite de 25 MiB de Cloudflare Pages.
