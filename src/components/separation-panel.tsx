@@ -1,4 +1,4 @@
-import { Clock, Cpu, Download, Loader2, ShieldCheck, X } from "lucide-react";
+import { Clock, Cpu, Download, Layers, Loader2, ShieldCheck, X } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -23,7 +23,7 @@ export function SeparationPanel({
   const isPhase1 = progress.phase === "downloading" || progress.downloadingModel;
   const phaseLabel = isPhase1
     ? "Fase 1 de 2 • Descargando modelo de IA"
-    : "Fase 2 de 2 • Separando tu canción en tu computadora";
+    : "Fase 2 de 2 • Modo Secuencial (1 pista por vez en tu computadora)";
 
   return (
     <Card className="mx-auto max-w-3xl animate-fade-up p-6 sm:p-8">
@@ -74,8 +74,17 @@ export function SeparationPanel({
         </div>
       </div>
 
+      {/* Always-visible Sequential Mode Notice */}
+      <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-[#FACC15]/35 bg-[#FACC15]/10 px-4 py-3 text-xs leading-relaxed text-foreground">
+        <Layers className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+        <span>
+          <strong>Modo Secuencial activado</strong> - Procesando de a una pista a la vez
+          para que funcione en cualquier PC. Va a tardar más, pero va a terminar.
+        </span>
+      </div>
+
       {/* Two-phase indicator pills */}
-      <div className="mt-5 grid grid-cols-2 gap-2 text-xs">
+      <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
         <div
           className={`rounded-xl border px-3 py-2 font-semibold ${
             isPhase1
@@ -92,14 +101,14 @@ export function SeparationPanel({
               : "border-border bg-secondary/40 text-muted-foreground"
           }`}
         >
-          2. Separación local {!isPhase1 ? `(${pct}%)` : "En espera"}
+          2. Separación secuencial {!isPhase1 ? `(${pct}%)` : "En espera"}
         </div>
       </div>
 
       {/* Progress Bar */}
       <div className="mt-5 space-y-2.5">
-        <div className="flex items-center justify-between text-xs font-semibold">
-          <span className="text-foreground">{progress.message}</span>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+          <span className="tabular-nums text-foreground">{progress.message}</span>
           <span className="tabular-nums text-[#CA8A04] dark:text-[#FACC15]">{pct}%</span>
         </div>
 

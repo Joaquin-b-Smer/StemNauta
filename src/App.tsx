@@ -1048,17 +1048,16 @@ export function App() {
                       </div>
                     )}
 
-                    {capabilities &&
-                      capabilities.wasmSupported &&
-                      !capabilities.multithreadingSupported && (
-                        <div className="mt-3 flex items-start gap-2 rounded-xl border border-border bg-secondary/50 p-2.5 text-[11px] text-muted-foreground">
-                          <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#FACC15]" />
-                          <span>
-                            Modo compatible de 1 hilo (sin SharedArrayBuffer). Funcionará igual
-                            de preciso, aunque un poco más lento.
-                          </span>
-                        </div>
-                      )}
+                    {capabilities && capabilities.wasmSupported && (
+                      <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-2.5 text-[11px] text-foreground/90">
+                        <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+                        <span>
+                          <strong>Modo Secuencial activado</strong> - Procesando de a una pista
+                          a la vez para que funcione en cualquier PC. Va a tardar más, pero va
+                          a terminar.
+                        </span>
+                      </div>
+                    )}
 
                     {wasmBlocked && (
                       <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-500">

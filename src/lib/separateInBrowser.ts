@@ -1,11 +1,14 @@
 /**
- * 100% Client-Side Browser Audio Stem Separation Pipeline (`separateInBrowser`).
+ * 100% Client-Side Browser Audio Stem Separation Pipeline (`separateInBrowser`)
+ * running in STRICTLY SEQUENTIAL ULTRA-LOW-RAM MODE ("TODO DE A UNO").
+ *
  * - Decodes MP3, WAV, FLAC, M4A using Web Audio API -> 44,100 Hz stereo Float32.
- * - Executes Demucs ONNX inside a dedicated Web Worker (zero UI freeze).
- * - Streams real 2-phase progress (Phase 1: AI Model Download -> Phase 2: Separation)
- *   with live ETA and clean Cancellation via AbortSignal.
- * - Generates stereo WAV Blobs for all 5 stems, waveform peaks, and runs
- *   the browser-native Smart Metronome.
+ * - Writes normalized ~7.8s chunks (1s overlap) sequentially to IndexedDB and
+ *   releases full-song PCM from main-thread RAM BEFORE starting the ONNX Worker.
+ * - Executes Demucs ONNX in a single-threaded Web Worker (1 stem at a time,
+ *   1 chunk at a time, IndexedDB-backed, 50ms GC pause per chunk, 5s auto-retry).
+ * - After the Worker finishes and releases its WASM heap, loads each finished
+ *   WAV Blob sequentially from IndexedDB and runs the browser Smart Metronome.
  */
 
 import type {
@@ -16,11 +19,33 @@ import type {
 } from "@/types/stemnauta";
 import type { StereoAudio } from "@/lib/pitch-stretch";
 import { analyzeBeatsAndTempoInBrowser } from "@/lib/browser-metronome";
-import { encodeWavStereoBlob } from "@/lib/browser-export";
+import { decodeWavStereoBlob, encodeWavStereoBlob } from "@/lib/wav-codec";
 import { isModelCachedInBrowser, MODEL_APPROX_MB } from "@/lib/model-cache";
+import {
+  clearAllSequentialWork,
+  clearInputChunksStore,
+  clearOutputChunksStore,
+  loadStemWavBlobFromDisk,
+  saveInputChunkToDisk,
+  saveStemWavBlobToDisk,
+} from "@/lib/sequential-storage";
 
 export const TARGET_SAMPLE_RATE = 44100;
-const MAX_RECOMMENDED_MINUTES = 12;
+const SEGMENT_SAMPLES = 343980; // Exact HTDemucs ~7.8s segment @ 44.1 kHz
+const OVERLAP_SAMPLES = 44100; // 1.0s overlap
+const STRIDE_SAMPLES = SEGMENT_SAMPLES - OVERLAP_SAMPLES; // 299,880 samples
+
+const STEM_IDS: readonly Exclude<TrackId, "click">[] = [
+  "vocals",
+  "drums",
+  "bass",
+  "guitar",
+  "other",
+];
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 export interface BrowserCapabilities {
   wasmSupported: boolean;
@@ -56,25 +81,17 @@ export interface BrowserSeparationResult {
 
 export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
   const wasmSupported = typeof WebAssembly === "object";
-  const multithreadingSupported =
-    typeof window !== "undefined" &&
-    Boolean(window.crossOriginIsolated) &&
-    typeof SharedArrayBuffer !== "undefined";
+  const multithreadingSupported = false; // Intentionally 1-thread sequential mode for low RAM
   const isMobile =
     typeof navigator !== "undefined" &&
     /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
   const cpuCores =
     typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 4;
   const modelCached = await isModelCachedInBrowser();
-  const activeThreads = multithreadingSupported
-    ? Math.min(4, Math.max(2, cpuCores - 1))
-    : 1;
 
   const deviceInfo: DeviceInfo = {
     device: "cpu",
-    label: multithreadingSupported
-      ? `WASM local (${activeThreads} hilos)`
-      : "WASM local (1 hilo)",
+    label: "Modo Secuencial WASM (1 hilo)",
     is_gpu: false,
   };
 
@@ -114,7 +131,7 @@ export async function decodeAudioFileToStereo44k(
 
   let workingBuffer = decoded;
 
-  // Resample cleanly to 44,100 Hz stereo if source sample rate differs
+  // Resample cleanly to 44,100 Hz stereo if source sample rate or channels differ
   if (decoded.sampleRate !== TARGET_SAMPLE_RATE || decoded.numberOfChannels !== 2) {
     const targetFrames = Math.max(
       1,
@@ -185,37 +202,88 @@ export async function separateInBrowser(
 
   onProgress?.({
     phase: "decoding",
-    percent: 3,
-    message: "Decodificando audio en tu navegador (44.1 kHz estéreo)...",
+    percent: 2,
+    message: "Decodificando audio y preparando chunks secuenciales en disco...",
     etaSeconds: null,
     downloadingModel: false,
   });
 
-  const mixStereo = await decodeAudioFileToStereo44k(file);
-  const duration = mixStereo.left.length / TARGET_SAMPLE_RATE;
-
-  if (duration > MAX_RECOMMENDED_MINUTES * 60) {
-    throw new Error(
-      `El archivo dura ${Math.round(duration / 60)} minutos y puede superar la memoria RAM del navegador. Probá con un archivo más corto (hasta ${MAX_RECOMMENDED_MINUTES} minutos) o dividilo antes.`
-    );
-  }
+  let decodedMix: StereoAudio | null = await decodeAudioFileToStereo44k(file);
+  const totalSamples = decodedMix.left.length;
+  const duration = totalSamples / TARGET_SAMPLE_RATE;
 
   if (signal?.aborted) {
+    decodedMix = null;
     throw new DOMException("Separación cancelada por el usuario.", "AbortError");
   }
 
-  const waveform = computeWaveformPeaks(mixStereo, 180);
+  const waveform = computeWaveformPeaks(decodedMix, 180);
+
+  // Compute PyTorch Demucs global normalization stats (ref = wav.mean(0))
+  let sum = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    sum += 0.5 * (decodedMix.left[i] + decodedMix.right[i]);
+  }
+  const refMean = sum / Math.max(1, totalSamples);
+  let varSum = 0;
+  for (let i = 0; i < totalSamples; i++) {
+    const d = 0.5 * (decodedMix.left[i] + decodedMix.right[i]) - refMean;
+    varSum += d * d;
+  }
+  const refStd = Math.sqrt(varSum / Math.max(1, totalSamples)) + 1e-8;
+
+  // Clear any leftover IndexedDB chunks from previous runs
+  await clearAllSequentialWork();
+
+  // Persist mix WAV to IndexedDB so we can free full-song PCM from RAM before ONNX runs
+  let mixWavBlob: Blob | null = encodeWavStereoBlob(decodedMix);
+  await saveStemWavBlobToDisk("mix", mixWavBlob);
+  mixWavBlob = null;
+
+  // Slice normalized audio into ~7.8s chunks (1s overlap) and save sequentially to IndexedDB
+  const numChunks =
+    totalSamples <= SEGMENT_SAMPLES
+      ? 1
+      : Math.ceil((totalSamples - SEGMENT_SAMPLES) / STRIDE_SAMPLES) + 1;
+
+  for (let c = 0; c < numChunks; c++) {
+    if (signal?.aborted) {
+      decodedMix = null;
+      await clearAllSequentialWork();
+      throw new DOMException("Separación cancelada por el usuario.", "AbortError");
+    }
+
+    const start = c * STRIDE_SAMPLES;
+    const validLen = Math.min(SEGMENT_SAMPLES, totalSamples - start);
+    const chunkL = new Float32Array(validLen);
+    const chunkR = new Float32Array(validLen);
+    for (let i = 0; i < validLen; i++) {
+      chunkL[i] = (decodedMix.left[start + i] - refMean) / refStd;
+      chunkR[i] = (decodedMix.right[start + i] - refMean) / refStd;
+    }
+
+    await saveInputChunkToDisk(c, {
+      start,
+      validLen,
+      left: chunkL,
+      right: chunkR,
+    });
+
+    if (c % 4 === 3) {
+      await sleep(0);
+    }
+  }
+
+  // Release full-song decoded PCM from main-thread RAM BEFORE starting ONNX Worker
+  decodedMix = null;
+  await sleep(50);
 
   // Resolve public/ort/ WASM directory cleanly for Cloudflare Pages, Vite dev & Electron
   const baseUrl = new URL("./", window.location.href).href;
   const ortWasmPath = new URL("./ort/", baseUrl).href;
 
-  // Run Demucs ONNX in a dedicated Web Worker
-  const workerResult = await new Promise<{
-    stems: Record<Exclude<TrackId, "click">, { left: Float32Array; right: Float32Array }>;
-    elapsedSeconds: number;
-    numThreads: number;
-  }>((resolve, reject) => {
+  // Run strictly sequential Demucs ONNX inside a dedicated single-thread Web Worker
+  await new Promise<{ elapsedSeconds: number }>((resolve, reject) => {
     const worker = new Worker(
       new URL("../workers/demucs.worker.ts", import.meta.url),
       { type: "module" }
@@ -228,6 +296,7 @@ export async function separateInBrowser(
     const onAbort = () => {
       cleanup();
       worker.terminate();
+      void clearAllSequentialWork();
       reject(
         new DOMException("Separación cancelada por el usuario.", "AbortError")
       );
@@ -254,11 +323,7 @@ export async function separateInBrowser(
       } else if (data.type === "done") {
         cleanup();
         worker.terminate();
-        resolve({
-          stems: data.stems,
-          elapsedSeconds: data.elapsedSeconds,
-          numThreads: data.numThreads,
-        });
+        resolve({ elapsedSeconds: data.elapsedSeconds });
       } else if (data.type === "error") {
         cleanup();
         worker.terminate();
@@ -272,49 +337,63 @@ export async function separateInBrowser(
       reject(
         new Error(
           err.message ||
-            "El motor de IA se detuvo por falta de memoria RAM. Probá con un archivo más corto o usá una PC."
+            "El motor secuencial encontró un inconveniente inesperado. Intentá nuevamente."
         )
       );
     };
 
-    // Clone copies for worker transfer so mixStereo stays intact for beat tracking
-    const leftCopy = new Float32Array(mixStereo.left);
-    const rightCopy = new Float32Array(mixStereo.right);
-
-    worker.postMessage(
-      {
-        type: "separate",
-        left: leftCopy,
-        right: rightCopy,
-        ortWasmPath,
-        baseUrl,
-      },
-      [leftCopy.buffer, rightCopy.buffer]
-    );
+    // Pass ONLY scalar metadata — zero full-song buffers transferred to worker RAM
+    worker.postMessage({
+      type: "separate",
+      totalSamples,
+      sampleRate: TARGET_SAMPLE_RATE,
+      numChunks,
+      refMean,
+      refStd,
+      ortWasmPath,
+      baseUrl,
+    });
   });
 
   if (signal?.aborted) {
+    await clearAllSequentialWork();
     throw new DOMException("Separación cancelada por el usuario.", "AbortError");
   }
 
+  // Wait 50ms after worker termination so WASM heap is reclaimed before loading WAVs
+  await sleep(50);
+
   onProgress?.({
     phase: "metronome",
-    percent: 96,
-    message: "Analizando tempo dinámico, compás y generando las 5 pistas WAV...",
-    etaSeconds: 1,
+    percent: 98,
+    message: "Cargando las 5 pistas desde disco y analizando metrónomo inteligente...",
+    etaSeconds: 2,
     downloadingModel: false,
   });
 
-  // Yield briefly so UI updates
-  await new Promise((r) => setTimeout(r, 15));
+  // Delete temporary input/output chunks from IndexedDB first
+  await clearInputChunksStore();
+  await clearOutputChunksStore();
 
-  const stems: Record<Exclude<TrackId, "click">, StereoAudio> = {
-    vocals: { ...workerResult.stems.vocals, sampleRate: TARGET_SAMPLE_RATE },
-    drums: { ...workerResult.stems.drums, sampleRate: TARGET_SAMPLE_RATE },
-    bass: { ...workerResult.stems.bass, sampleRate: TARGET_SAMPLE_RATE },
-    guitar: { ...workerResult.stems.guitar, sampleRate: TARGET_SAMPLE_RATE },
-    other: { ...workerResult.stems.other, sampleRate: TARGET_SAMPLE_RATE },
-  };
+  // Read each finished WAV Blob sequentially (1 by 1, NO Promise.all)
+  const stems = {} as Record<Exclude<TrackId, "click">, StereoAudio>;
+  const stemWavBlobs = {} as Record<Exclude<TrackId, "click">, Blob>;
+
+  for (const id of STEM_IDS) {
+    const wavBlob = await loadStemWavBlobFromDisk(id);
+    if (!wavBlob) {
+      throw new Error(`No se encontró el archivo WAV guardado para la pista ${id}.`);
+    }
+    stemWavBlobs[id] = wavBlob;
+    stems[id] = await decodeWavStereoBlob(wavBlob);
+    await sleep(15);
+  }
+
+  const savedMixBlob = await loadStemWavBlobFromDisk("mix");
+  if (!savedMixBlob) {
+    throw new Error("No se encontró la mezcla original en disco para analizar el tempo.");
+  }
+  const mixStereo = await decodeWavStereoBlob(savedMixBlob);
 
   // Run browser-native smart metronome (dynamic tempo + compás + AI subdivisions)
   const metronomeStandard = analyzeBeatsAndTempoInBrowser(
@@ -323,15 +402,6 @@ export async function separateInBrowser(
     stems.bass,
     false
   );
-
-  // Build stereo WAV Blobs for each separated stem
-  const stemWavBlobs: Record<Exclude<TrackId, "click">, Blob> = {
-    vocals: encodeWavStereoBlob(stems.vocals),
-    drums: encodeWavStereoBlob(stems.drums),
-    bass: encodeWavStereoBlob(stems.bass),
-    guitar: encodeWavStereoBlob(stems.guitar),
-    other: encodeWavStereoBlob(stems.other),
-  };
 
   const tracks: TrackMeta[] = [
     { id: "vocals", label: "Voz", subtitle: "voz.wav", export_name: "voz", is_click: false },
@@ -358,7 +428,7 @@ export async function separateInBrowser(
     elapsedSeconds: totalElapsed,
     device: {
       device: "cpu",
-      label: `WASM local (${workerResult.numThreads} ${workerResult.numThreads === 1 ? "hilo" : "hilos"})`,
+      label: "Modo Secuencial WASM (1 hilo)",
       is_gpu: false,
       elapsed_seconds: totalElapsed,
     },

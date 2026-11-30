@@ -22,7 +22,10 @@ import {
   type StereoAudio,
 } from "@/lib/pitch-stretch";
 import { synthesizeClickTrackInBrowser } from "@/lib/browser-metronome";
+import { encodeWavStereoBlob } from "@/lib/wav-codec";
 import { formatSpeedLabel } from "@/lib/utils";
+
+export { encodeWavStereoBlob };
 
 const EXPORT_FILENAMES: Record<TrackId, string> = {
   vocals: "voz",
@@ -107,47 +110,6 @@ export function normalizeStereoMix(
     outR[i] = Math.max(-1, Math.min(1, audio.right[i] * scale));
   }
   return { left: outL, right: outR, sampleRate: audio.sampleRate };
-}
-
-/** Encode stereo Float32 audio into a 16-bit PCM Stereo WAV Blob. */
-export function encodeWavStereoBlob(audio: StereoAudio): Blob {
-  const numSamples = audio.left.length;
-  const numChannels = 2;
-  const bytesPerSample = 2;
-  const blockAlign = numChannels * bytesPerSample;
-  const dataBytes = numSamples * blockAlign;
-  const buffer = new ArrayBuffer(44 + dataBytes);
-  const view = new DataView(buffer);
-
-  const writeStr = (offset: number, s: string) => {
-    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
-  };
-
-  writeStr(0, "RIFF");
-  view.setUint32(4, 36 + dataBytes, true);
-  writeStr(8, "WAVE");
-  writeStr(12, "fmt ");
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, numChannels, true);
-  view.setUint32(24, audio.sampleRate, true);
-  view.setUint32(28, audio.sampleRate * blockAlign, true);
-  view.setUint16(32, blockAlign, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, "data");
-  view.setUint32(40, dataBytes, true);
-
-  let pos = 44;
-  for (let i = 0; i < numSamples; i++) {
-    const l = Math.max(-1, Math.min(1, audio.left[i]));
-    const r = Math.max(-1, Math.min(1, audio.right[i]));
-    view.setInt16(pos, l < 0 ? l * 0x8000 : l * 0x7fff, true);
-    pos += 2;
-    view.setInt16(pos, r < 0 ? r * 0x8000 : r * 0x7fff, true);
-    pos += 2;
-  }
-
-  return new Blob([buffer], { type: "audio/wav" });
 }
 
 /** Encode stereo Float32 audio into a true 2-channel Stereo MP3 Blob (256 kbps). */
