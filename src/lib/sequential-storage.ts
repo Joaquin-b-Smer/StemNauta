@@ -1,10 +1,10 @@
 /**
  * IndexedDB disk-backed temporary chunk, checkpoint & stem WAV store for
- * ultra-low-RAM sequential processing with anti-loop per-chunk retry ladder.
+ * WebGPU (FP16) / WASM sequential processing at 22,050 Hz medium quality.
  *
  * Ensures we NEVER accumulate chunks or multiple stems in RAM simultaneously,
- * skips chunks already saved on disk, and persists exact failure counters and
- * adaptive chunk sizes (8s -> 4s -> 2s -> 1s MONO -> silence fallback).
+ * skips stems/chunks already saved on disk, and persists exact failure counters
+ * and adaptive chunk sizes (WebGPU: 20s -> 10s -> 5s -> 2s; WASM: 8s -> 5s -> 2s).
  */
 
 const WORK_DB_NAME = "stemnauta-sequential-work";
@@ -15,20 +15,32 @@ const STORE_WAVS = "stem_wavs";
 const STORE_CHECKPOINTS = "checkpoints";
 const ACTIVE_CHECKPOINT_KEY = "active_job";
 
-export type ChunkDurationSec = 8 | 4 | 2 | 1;
+export type ComputeBackend = "webgpu" | "wasm";
+export type ChunkDurationSec = 20 | 10 | 8 | 5 | 2;
 
 export interface SequentialCheckpoint {
   filename: string;
-  totalSamples: number;
-  sampleRate: number;
+  /** Processing sample rate (22,050 Hz medium quality) */
+  processSampleRate: number;
+  /** Final WAV export sample rate (44,100 Hz) */
+  exportSampleRate: number;
+  /** Total samples at processSampleRate (22,050 Hz) */
+  totalSamples22k: number;
+  /** Outer disk chunk length & overlap at processSampleRate */
+  outerChunkSamples: number;
+  overlapSamples: number;
   numChunks: number;
   refMean: number;
   refStd: number;
+  /** Active compute engine: "webgpu" first, auto-falls back to "wasm" */
+  backend: ComputeBackend;
+  /** True if we fell back from WebGPU to WASM CPU */
+  fellBackToWasm: boolean;
   stemIdx: number;
   chunkIdx: number;
-  /** Adaptive processing window size in seconds: 8 -> 4 -> 2 -> 1 */
+  /** Adaptive sub-window size in seconds: 20 -> 10 -> 5 -> 2 (or 8 -> 5 -> 2) */
   chunkDurationSec: ChunkDurationSec;
-  /** True on attempt 4 (1s MONO mode to halve RAM) */
+  /** True on attempt 4 (MONO mode to halve chunk RAM) */
   chunkMono: boolean;
   /** Consecutive failures on the current chunk (0..5) */
   intentosChunkActual: number;

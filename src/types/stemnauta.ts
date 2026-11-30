@@ -7,7 +7,7 @@ export type ExportFormat = "wav" | "mp3";
 export type TrackId = "vocals" | "drums" | "bass" | "guitar" | "other" | "click";
 
 export interface DeviceInfo {
-  device: "cuda" | "mps" | "cpu";
+  device: "webgpu" | "cuda" | "mps" | "cpu";
   label: string;
   is_gpu: boolean;
   elapsed_seconds?: number;

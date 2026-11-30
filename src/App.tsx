@@ -1053,8 +1053,19 @@ export function App() {
                       <div className="mt-3 flex items-start gap-2 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-2.5 text-[11px] text-foreground/90">
                         <Cpu className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
                         <span>
-                          <strong>Modo Secuencial:</strong> de a una pista a la vez para que
-                          funcione en cualquier PC. Si se pausa, continúa solo hasta terminar.
+                          {capabilities.webgpuSupported ? (
+                            <>
+                              <strong>WebGPU (GPU FP16) listo • Calidad Media:</strong>{" "}
+                              procesa las 5 pistas en 22050Hz con tu GPU y exporta WAV en
+                              44100Hz. Si se pausa, continúa solo.
+                            </>
+                          ) : (
+                            <>
+                              <strong>Tu PC no tiene WebGPU, usando Modo Compatible (CPU - Más lento):</strong>{" "}
+                              procesa las 5 pistas de a una por vez en Calidad Media (22050Hz
+                              → WAV 44100Hz). Si se pausa, continúa solo.
+                            </>
+                          )}
                         </span>
                       </div>
                     )}
@@ -1205,7 +1216,7 @@ export function App() {
                   ) : (
                     <>
                       <Download className="h-4 w-4" />
-                      ¡Listo! Descargar ZIP
+                      ¡Listo! Descargar ZIP con las 5 pistas
                     </>
                   )}
                 </Button>

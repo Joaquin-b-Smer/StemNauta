@@ -10,11 +10,14 @@ const srcDir = path.join(
 );
 const destDir = path.join(__dirname, "..", "public", "ort");
 
-// Only copy the lean SIMD/threaded WASM files (~14.8 MB + 24 KB),
-// staying safely under Cloudflare Pages' 25 MiB per-file asset limit!
+// Copy BOTH lean runtime binaries, each safely under Cloudflare Pages' 25 MiB limit:
+// - ort-wasm-simd-threaded.jspi.wasm (~17.09 MB) -> WebGPU (FP16) + JSPI
+// - ort-wasm-simd-threaded.wasm      (~14.16 MB) -> CPU WASM compatible fallback
 const filesToCopy = [
   "ort-wasm-simd-threaded.wasm",
   "ort-wasm-simd-threaded.mjs",
+  "ort-wasm-simd-threaded.jspi.wasm",
+  "ort-wasm-simd-threaded.jspi.mjs",
 ];
 
 fs.mkdirSync(destDir, { recursive: true });
@@ -28,4 +31,6 @@ for (const file of filesToCopy) {
     console.warn(`[copy-ort-wasm] Advertencia: no se encontró ${from}`);
   }
 }
-console.log("[copy-ort-wasm] Assets WASM de onnxruntime-web copiados a public/ort/");
+console.log(
+  "[copy-ort-wasm] Assets WebGPU (JSPI) y WASM de onnxruntime-web copiados a public/ort/"
+);

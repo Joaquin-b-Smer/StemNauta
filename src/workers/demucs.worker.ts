@@ -1,28 +1,27 @@
 /**
- * Dedicated Web Worker running HTDemucs ONNX via onnxruntime-web (WASM)
- * in STRICTLY SEQUENTIAL ULTRA-LOW-RAM MODE with ANTI-LOOP 5-STEP RETRY LADDER.
+ * Dedicated Web Worker running HTDemucs ONNX (quantized fp16, 5 fixed stems)
+ * in MEDIUM QUALITY (22,050 Hz -> upsampled to 44,100 Hz on export):
  *
- * Key guarantees:
- * - Uses bundled ORT glue + `{ wasm: ".../ort-wasm-simd-threaded.wasm" }` and
- *   `graphOptimizationLevel: "disabled"` + `enableCpuMemArena: false` + 1 thread
- *   to prevent startup OOM / module import failures at 19%.
- * - Strictly 1 stem at a time, 1 chunk at a time, skipping any stem/chunk
- *   already saved in IndexedDB.
- * - Per-chunk failure ladder (`intentosChunkActual`, `ultimoChunkFallido`):
- *     Attempt 1 fail -> wait 3s, real memory cleanup, retry same chunk (8s)
- *     Attempt 2 fail -> halve chunk to 4s, save in IndexedDB, retry
- *     Attempt 3 fail -> lower chunk to 2s, clear & reload clean model, retry
- *     Attempt 4 fail -> lower chunk to 1s in MONO mode (half RAM), retry
- *     Attempt 5 fail -> fill this chunk with silence ("chunk con error, rellenado
- *                       con silencio"), advance checkpoint & move to NEXT chunk!
- * - Real memory cleanup between every retry (`1000ms -> dispose tensors ->
- *   session.release() -> globalThis.gc?.() -> null refs -> 500ms`).
- * - Detailed console.error debug log on every single failure.
+ * 1. WEBGPU FIRST (`executionProviders: ['webgpu']`, FP16 via `shader-f16` GPUDevice,
+ *    using self-hosted `onnxruntime-web/jspi` 17.09 MB < 25 MiB Cloudflare limit).
+ * 2. AUTOMATIC SILENT FALLBACK TO WASM (`executionProviders: ['wasm']`, 1 thread,
+ *    `enableCpuMemArena: false`, `graphOptimizationLevel: "disabled"`, self-hosted
+ *    14.16 MB `onnxruntime-web/wasm`) if WebGPU is unavailable or fails.
+ * 3. STRICTLY SEQUENTIAL (1 stem at a time, 1 chunk at a time, 1s overlap):
+ *    - WebGPU default chunk: 20s
+ *    - WASM default chunk:   8s
+ *    - IndexedDB checkpoint after every chunk; skips already-saved stems/chunks.
+ *    - Anti-loop 5-step ladder per chunk:
+ *        Attempt 1 fail -> 3s pause + real memory cleanup -> retry
+ *        Attempt 2 fail -> halve chunk (20s -> 10s, or 8s -> 5s) -> retry
+ *        Attempt 3 fail -> halve again (10s -> 5s, or 5s -> 2s) + reload clean model
+ *        Attempt 4 fail -> 2s MONO mode -> retry
+ *        Attempt 5 fail -> fill chunk with silence & advance to NEXT chunk!
  */
 
 /// <reference lib="webworker" />
 
-import * as ort from "onnxruntime-web/wasm";
+import type * as OrtTypes from "onnxruntime-web/wasm";
 import {
   HF_CDN_MODEL_URL,
   LOCAL_MODEL_URL,
@@ -34,6 +33,7 @@ import {
 } from "../lib/model-cache";
 import {
   type ChunkDurationSec,
+  type ComputeBackend,
   clearOutputChunksStore,
   hasStemChunkOnDisk,
   hasStemWavBlobOnDisk,
@@ -45,13 +45,14 @@ import {
 } from "../lib/sequential-storage";
 import {
   buildStereoWavHeader,
-  encodeInterleavedPcm16Slice,
+  encodeUpsampled2xInterleavedPcm16Slice,
 } from "../lib/wav-codec";
 
-const SAMPLE_RATE = 44100;
-const SEGMENT_SAMPLES = 343980; // Exact HTDemucs ~7.8s segment @ 44.1 kHz
-const OVERLAP_SAMPLES = 44100; // 1.0s overlap
-const STRIDE_SAMPLES = SEGMENT_SAMPLES - OVERLAP_SAMPLES; // 299,880 samples
+const PROCESS_SAMPLE_RATE = 22050;
+const EXPORT_SAMPLE_RATE = 44100;
+const MODEL_SEGMENT_44K = 343980; // Exact HTDemucs model tensor length @ 44.1 kHz (~7.8s)
+const MODEL_SEGMENT_22K = Math.floor(MODEL_SEGMENT_44K / 2); // 171,990 samples @ 22.05 kHz (~7.8s)
+const MODEL_SUB_OVERLAP_22K = Math.round(0.75 * PROCESS_SAMPLE_RATE); // 0.75s overlap between inner model frames
 const GC_PAUSE_MS = 50;
 
 interface StemSpec {
@@ -70,14 +71,19 @@ const SEQUENTIAL_STEMS: readonly StemSpec[] = [
   { id: "other", label: "Otros", onnxIndex: 2, mergePianoIndex: 5 },
 ];
 
-interface SeparateResumeMsg {
+interface SeparateWorkerMsg {
   type: "separate";
   filename: string;
-  totalSamples: number;
-  sampleRate: number;
+  processSampleRate: number;
+  exportSampleRate: number;
+  totalSamples22k: number;
+  outerChunkSamples: number;
+  overlapSamples: number;
   numChunks: number;
   refMean: number;
   refStd: number;
+  backend: ComputeBackend;
+  fellBackToWasm: boolean;
   startStemIdx: number;
   startChunkIdx: number;
   chunkDurationSec: ChunkDurationSec;
@@ -90,8 +96,12 @@ interface SeparateResumeMsg {
   baseUrl: string;
 }
 
-let cachedSession: ort.InferenceSession | null = null;
-const activeTensors: ort.Tensor[] = [];
+type OrtModule = typeof OrtTypes;
+
+let activeOrt: OrtModule | null = null;
+let cachedSession: OrtTypes.InferenceSession | null = null;
+let cachedBackend: ComputeBackend | null = null;
+const activeTensors: OrtTypes.Tensor[] = [];
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,24 +114,37 @@ function formatClock(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, "0")}`;
 }
 
+function halveChunkDuration(sec: ChunkDurationSec): ChunkDurationSec {
+  if (sec === 20) return 10;
+  if (sec === 10 || sec === 8) return 5;
+  return 2;
+}
+
 function buildWorkingStatusMessage(
+  backend: ComputeBackend,
   stemIdx: number,
   stemLabel: string,
   processedSec: number,
   totalSec: number
 ): string {
-  return `Separando... Pista ${stemIdx + 1}/5 - ${stemLabel} - ${formatClock(processedSec)} / ${formatClock(totalSec)} - Modo Secuencial: de a una pista a la vez para que funcione en cualquier PC. Si se pausa, continúa solo. No cierres esta pestaña.`;
+  const timeStr = `${formatClock(processedSec)} / ${formatClock(totalSec)}`;
+  if (backend === "webgpu") {
+    return `Separando con tu GPU (WebGPU) - Calidad Media - Pista ${stemIdx + 1}/5 - ${stemLabel} - ${timeStr} - Si se pausa, continúa solo. No cierres esta pestaña.`;
+  }
+  return `Modo Compatible (CPU) - Más lento - Calidad Media - Pista ${stemIdx + 1}/5 - ${stemLabel} - ${timeStr} - Si se pausa, continúa solo. No cierres esta pestaña.`;
 }
 
 function buildChunkDetail(
+  backend: ComputeBackend,
   globalChunk: number,
   totalChunks: number,
   attemptNum: number,
   durationSec: ChunkDurationSec,
   mono: boolean
 ): string {
+  const engineTag = backend === "webgpu" ? "WebGPU FP16" : "Modo Compatible (CPU)";
   const modeSuffix = mono ? " (MONO)" : "";
-  return `Chunk ${globalChunk}/${totalChunks} - Intento ${Math.min(5, Math.max(1, attemptNum))}/5 - Tamaño actual: ${durationSec} seg${modeSuffix} - Si falla 5 veces, se salta ese pedacito y sigue`;
+  return `${engineTag} • Chunk ${globalChunk}/${totalChunks} - Intento ${Math.min(5, Math.max(1, attemptNum))}/5 - Tamaño actual: ${durationSec} seg${modeSuffix} - Si falla 5 veces, se salta ese pedacito y sigue`;
 }
 
 function postProgress(payload: {
@@ -129,6 +152,8 @@ function postProgress(payload: {
   percent: number;
   message: string;
   chunkDetail?: string;
+  backend: ComputeBackend;
+  backendNotice?: string;
   etaSeconds: number | null;
   downloadingModel: boolean;
   paused?: boolean;
@@ -144,14 +169,13 @@ async function releaseSessionSafe(): Promise<void> {
       // ignore
     }
     cachedSession = null;
+    cachedBackend = null;
   }
 }
 
 /**
  * Mandatory real memory cleanup between retries:
- * 1) wait 1000ms
- * 2) dispose all active tensors + release ONNX session + optional globalThis.gc()
- * 3) wait 500ms before returning
+ * 1000ms -> dispose tensors -> session.release() -> globalThis.gc?.() -> 500ms
  */
 async function forceRealMemoryCleanup(): Promise<void> {
   await sleep(1000);
@@ -167,14 +191,12 @@ async function forceRealMemoryCleanup(): Promise<void> {
   try {
     (globalThis as unknown as { gc?: () => void }).gc?.();
   } catch {
-    // ignore if --expose-gc is not enabled
+    // ignore
   }
   await sleep(500);
 }
 
-/**
- * Single-allocation streaming fetch: avoids double-buffering the 130 MB model.
- */
+/** Single-allocation streaming fetch (avoids doubling the 130 MB model in RAM). */
 async function fetchWithProgress(
   url: string,
   onProgress: (loaded: number, total: number, etaSec: number | null) => void
@@ -251,23 +273,25 @@ async function fetchWithProgress(
 async function loadOrDownloadModel(
   baseUrl: string,
   floorPercent: number,
-  chunkDetail: string
+  backend: ComputeBackend,
+  chunkDetail: string,
+  backendNotice?: string
 ): Promise<ArrayBuffer> {
-  // 1) Load ONCE from IndexedDB cache
   const fromIdb = await loadCachedModelBuffer(MODEL_CACHE_KEY);
   if (fromIdb) {
     postProgress({
       phase: "initializing",
       percent: Math.max(floorPercent, 10),
-      message: "Cargando modelo de IA desde caché local (100% offline)...",
+      message: "Cargando modelo de IA FP16 desde caché local (100% offline)...",
       chunkDetail,
+      backend,
+      backendNotice,
       etaSeconds: 2,
       downloadingModel: false,
     });
     return fromIdb;
   }
 
-  // 2) Try optional local public/models/demucs.onnx
   const localUrl = new URL(LOCAL_MODEL_URL, baseUrl).href;
   try {
     const head = await fetch(localUrl, { method: "HEAD" });
@@ -282,8 +306,10 @@ async function loadOrDownloadModel(
         postProgress({
           phase: "downloading",
           percent: overallPct,
-          message: `Descargando modelo de IA... ${dlPct}%`,
+          message: `Descargando modelo de IA FP16... ${dlPct}%`,
           chunkDetail,
+          backend,
+          backendNotice,
           etaSeconds: eta,
           downloadingModel: true,
         });
@@ -297,12 +323,13 @@ async function loadOrDownloadModel(
     // Local file absent — use quantized Hugging Face CDN model
   }
 
-  // 3) Download quantized fp16 model once from Hugging Face CDN and cache in IndexedDB
   postProgress({
     phase: "downloading",
     percent: Math.max(floorPercent, 3),
-    message: "Descargando modelo de IA... 1%",
+    message: "Descargando modelo de IA FP16... 1%",
     chunkDetail,
+    backend,
+    backendNotice,
     etaSeconds: null,
     downloadingModel: true,
   });
@@ -317,8 +344,10 @@ async function loadOrDownloadModel(
     postProgress({
       phase: "downloading",
       percent: overallPct,
-      message: `Descargando modelo de IA... ${dlPct}% (${mbDone} / ${mbTot} MB)`,
+      message: `Descargando modelo de IA FP16... ${dlPct}% (${mbDone} / ${mbTot} MB)`,
       chunkDetail,
+      backend,
+      backendNotice,
       etaSeconds: eta,
       downloadingModel: true,
     });
@@ -328,96 +357,243 @@ async function loadOrDownloadModel(
   return buf;
 }
 
-async function createSingleThreadSession(
+interface NavigatorGpuLike {
+  gpu?: {
+    requestAdapter(opts?: { powerPreference?: string }): Promise<{
+      features?: { has(name: string): boolean };
+      requestDevice(desc?: { requiredFeatures?: string[] }): Promise<unknown>;
+    } | null>;
+  };
+}
+
+/**
+ * Try WebGPU (FP16) FIRST via self-hosted `onnxruntime-web/jspi`.
+ * If WebGPU/JSPI is unavailable or fails for any reason, automatically fall
+ * back to `onnxruntime-web/wasm` (CPU 1-thread, low-RAM) with zero fatal error!
+ */
+async function createWebGpuOrWasmSession(
+  preferredBackend: ComputeBackend,
   ortWasmPath: string,
   baseUrl: string,
   floorPercent: number,
-  chunkDetail: string
-): Promise<ort.InferenceSession> {
-  if (cachedSession) return cachedSession;
+  chunkDetail: string,
+  initialNotice?: string
+): Promise<{
+  ort: OrtModule;
+  session: OrtTypes.InferenceSession;
+  backend: ComputeBackend;
+  fellBackToWasm: boolean;
+  backendNotice?: string;
+}> {
+  if (cachedSession && activeOrt && cachedBackend === preferredBackend) {
+    return {
+      ort: activeOrt,
+      session: cachedSession,
+      backend: cachedBackend,
+      fellBackToWasm: cachedBackend === "wasm" && Boolean(initialNotice),
+      backendNotice: initialNotice,
+    };
+  }
 
-  // Use `{ wasm: fullUrl }` so ORT uses its bundled JS glue without dynamic .mjs import failures!
+  let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
+    baseUrl,
+    floorPercent,
+    preferredBackend,
+    chunkDetail,
+    initialNotice
+  );
+
+  // 1) WEBGPU FIRST (FP16)
+  if (preferredBackend === "webgpu") {
+    const hasJspi =
+      typeof WebAssembly === "object" &&
+      typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending ===
+        "function";
+    const navGpu = (self.navigator as unknown as NavigatorGpuLike)?.gpu;
+
+    if (navGpu && hasJspi) {
+      try {
+        const adapter = await navGpu.requestAdapter({
+          powerPreference: "high-performance",
+        });
+        if (adapter) {
+          const supportsFp16 = Boolean(adapter.features?.has("shader-f16"));
+          const gpuDevice = await adapter.requestDevice(
+            supportsFp16 ? { requiredFeatures: ["shader-f16"] } : undefined
+          );
+
+          postProgress({
+            phase: "initializing",
+            percent: Math.max(floorPercent, 19),
+            message:
+              "Iniciando motor WebGPU (GPU FP16) - Calidad Media...",
+            chunkDetail,
+            backend: "webgpu",
+            etaSeconds: 3,
+            downloadingModel: false,
+          });
+
+          const ortJspi = (await import(
+            "onnxruntime-web/jspi"
+          )) as unknown as OrtModule;
+
+          const jspiWasmUrl = new URL(
+            "ort-wasm-simd-threaded.jspi.wasm",
+            ortWasmPath
+          ).href;
+          ortJspi.env.wasm.wasmPaths = { wasm: jspiWasmUrl };
+          ortJspi.env.wasm.numThreads = 1;
+          ortJspi.env.wasm.proxy = false;
+          ortJspi.env.wasm.simd = true;
+
+          const webgpuEnv = (
+            ortJspi.env as unknown as {
+              webgpu?: { device?: unknown; powerPreference?: string };
+            }
+          ).webgpu;
+          if (webgpuEnv) {
+            webgpuEnv.device = gpuDevice;
+            webgpuEnv.powerPreference = "high-performance";
+          }
+
+          let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
+          const session = await ortJspi.InferenceSession.create(modelBytes, {
+            executionProviders: ["webgpu"],
+            enableCpuMemArena: false,
+            enableMemPattern: false,
+            graphOptimizationLevel: "basic",
+          });
+          modelBytes = null;
+          modelBuffer = null;
+
+          activeOrt = ortJspi;
+          cachedSession = session;
+          cachedBackend = "webgpu";
+          await sleep(GC_PAUSE_MS);
+
+          return {
+            ort: ortJspi,
+            session,
+            backend: "webgpu",
+            fellBackToWasm: false,
+          };
+        }
+      } catch (gpuErr) {
+        console.warn(
+          "[StemNauta] WebGPU no disponible o falló al inicializar, cambiando a Modo Compatible (WASM):",
+          gpuErr
+        );
+      }
+    } else {
+      console.warn(
+        "[StemNauta] WebGPU/JSPI no disponible en este navegador, usando Modo Compatible (WASM)."
+      );
+    }
+  }
+
+  // 2) AUTOMATIC SILENT FALLBACK TO CPU WASM (1 hilo, bajo consumo)
+  const fallbackNotice = "Tu PC no tiene WebGPU, usando Modo Compatible";
+  postProgress({
+    phase: "initializing",
+    percent: Math.max(floorPercent, 19),
+    message:
+      "Modo Compatible (CPU) - Más lento - Preparando motor local...",
+    chunkDetail,
+    backend: "wasm",
+    backendNotice: fallbackNotice,
+    etaSeconds: 4,
+    downloadingModel: false,
+  });
+
+  const ortWasm = (await import(
+    "onnxruntime-web/wasm"
+  )) as unknown as OrtModule;
+
   const wasmFileUrl = new URL("ort-wasm-simd-threaded.wasm", ortWasmPath).href;
-  ort.env.wasm.wasmPaths = { wasm: wasmFileUrl };
-  ort.env.wasm.numThreads = 1;
-  ort.env.wasm.proxy = false;
-  ort.env.wasm.simd = true;
+  ortWasm.env.wasm.wasmPaths = { wasm: wasmFileUrl };
+  ortWasm.env.wasm.numThreads = 1;
+  ortWasm.env.wasm.proxy = false;
+  ortWasm.env.wasm.simd = true;
 
-  // `graphOptimizationLevel: "disabled"` avoids cloning 130 MB of weights at startup (prevents 19% OOM!)
-  const sessionOptions: ort.InferenceSession.SessionOptions = {
+  let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer!);
+  modelBuffer = null;
+  const session = await ortWasm.InferenceSession.create(modelBytes, {
     executionProviders: ["wasm"],
     intraOpNumThreads: 1,
     interOpNumThreads: 1,
     enableCpuMemArena: false,
     enableMemPattern: false,
     graphOptimizationLevel: "disabled",
-  };
+  });
+  modelBytes = null;
 
-  {
-    let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
-      baseUrl,
-      floorPercent,
-      chunkDetail
-    );
-    postProgress({
-      phase: "initializing",
-      percent: Math.max(floorPercent, 19),
-      message: "Preparando motor Demucs en Modo Secuencial (1 hilo, bajo consumo)...",
-      chunkDetail,
-      etaSeconds: 4,
-      downloadingModel: false,
-    });
-    let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
-    modelBuffer = null;
-    cachedSession = await ort.InferenceSession.create(modelBytes, sessionOptions);
-    modelBytes = null;
-  }
-
+  activeOrt = ortWasm;
+  cachedSession = session;
+  cachedBackend = "wasm";
   await sleep(GC_PAUSE_MS);
-  return cachedSession;
+
+  return {
+    ort: ortWasm,
+    session,
+    backend: "wasm",
+    fellBackToWasm: true,
+    backendNotice: fallbackNotice,
+  };
 }
 
 /**
- * Run ONNX inference on a single audio window (<= SEGMENT_SAMPLES).
- * Supports stereo or MONO mode (1s mono uses half the output audio buffer RAM).
- * Always tracks & disposes ALL tensors in `finally`.
+ * Run a single Demucs model pass (`[1, 2, 343980]` @ 44.1 kHz) from a 22,050 Hz
+ * input slice (`<= 171,990` samples = ~7.8s):
+ * - Upsamples 22k -> 44k directly into the reusable `chunkBuf` (accurate frequencies!).
+ * - Runs ONNX on WebGPU FP16 (or WASM fallback).
+ * - Anti-alias decimates 44k -> 22k for ONLY the requested stem.
+ * - Immediately disposes ALL tensors in `finally`.
  */
-async function inferSingleStemWindow(
-  session: ort.InferenceSession,
-  chunkBuf: Float32Array,
-  inLeft: Float32Array,
-  inRight: Float32Array,
-  inOffset: number,
-  windowLen: number,
+async function inferModelFrame22k(
+  ortMod: OrtModule,
+  session: OrtTypes.InferenceSession,
+  chunkBuf44k: Float32Array,
+  inLeft22k: Float32Array,
+  inRight22k: Float32Array,
+  inOffset22k: number,
+  frameLen22k: number,
   stem: StemSpec,
   monoMode: boolean
 ): Promise<{ left: Float32Array; right: Float32Array }> {
   const inputName = session.inputNames[0] || "mix";
   const outputName = session.outputNames[0] || "stems";
 
-  chunkBuf.fill(0);
-  const copyLen = Math.min(SEGMENT_SAMPLES, windowLen);
-  if (monoMode) {
-    for (let i = 0; i < copyLen; i++) {
-      const m = 0.5 * (inLeft[inOffset + i] + inRight[inOffset + i]);
-      chunkBuf[i] = m;
-      chunkBuf[SEGMENT_SAMPLES + i] = m;
-    }
-  } else {
-    for (let i = 0; i < copyLen; i++) {
-      chunkBuf[i] = inLeft[inOffset + i];
-      chunkBuf[SEGMENT_SAMPLES + i] = inRight[inOffset + i];
-    }
+  chunkBuf44k.fill(0);
+  const copy22k = Math.min(MODEL_SEGMENT_22K, frameLen22k);
+
+  // Fast 2x linear upsample 22,050 Hz -> 44,100 Hz directly into reusable chunkBuf44k
+  for (let i = 0; i < copy22k; i++) {
+    const idx = inOffset22k + i;
+    const nextIdx = i + 1 < copy22k ? idx + 1 : idx;
+    const l0 = monoMode
+      ? 0.5 * (inLeft22k[idx] + inRight22k[idx])
+      : inLeft22k[idx];
+    const l1 = monoMode
+      ? 0.5 * (inLeft22k[nextIdx] + inRight22k[nextIdx])
+      : inLeft22k[nextIdx];
+    const r0 = monoMode ? l0 : inRight22k[idx];
+    const r1 = monoMode ? l1 : inRight22k[nextIdx];
+
+    const dst = i * 2;
+    chunkBuf44k[dst] = l0;
+    chunkBuf44k[dst + 1] = 0.5 * (l0 + l1);
+    chunkBuf44k[MODEL_SEGMENT_44K + dst] = r0;
+    chunkBuf44k[MODEL_SEGMENT_44K + dst + 1] = 0.5 * (r0 + r1);
   }
 
-  const inputTensor = new ort.Tensor("float32", chunkBuf, [
+  const inputTensor = new ortMod.Tensor("float32", chunkBuf44k, [
     1,
     2,
-    SEGMENT_SAMPLES,
+    MODEL_SEGMENT_44K,
   ]);
   activeTensors.push(inputTensor);
 
-  let outputs: Record<string, ort.Tensor> | null = null;
+  let outputs: Record<string, OrtTypes.Tensor> | null = null;
 
   try {
     outputs = await session.run({ [inputName]: inputTensor });
@@ -430,36 +606,13 @@ async function inferSingleStemWindow(
       throw new Error("Tensor de salida vacío en ONNX");
     }
 
-    const stemData = stemTensor.data as Float32Array;
+    const stemData = (await stemTensor.getData()) as Float32Array;
     const dims = stemTensor.dims;
     const numStems = dims.length === 4 ? dims[1] : 4;
-    const segStride = 2 * SEGMENT_SAMPLES;
+    const segStride = 2 * MODEL_SEGMENT_44K;
 
-    if (monoMode) {
-      // Allocate only ONE Float32Array in MONO mode (half RAM!)
-      const outMono = new Float32Array(copyLen);
-      if (stem.onnxIndex < numStems) {
-        const base = stem.onnxIndex * segStride;
-        const mergePiano =
-          stem.mergePianoIndex !== undefined && stem.mergePianoIndex < numStems
-            ? stem.mergePianoIndex * segStride
-            : -1;
-
-        for (let i = 0; i < copyLen; i++) {
-          const rOff = SEGMENT_SAMPLES + i;
-          let mVal = 0.5 * (stemData[base + i] + stemData[base + rOff]);
-          if (mergePiano >= 0) {
-            mVal +=
-              0.5 * (stemData[mergePiano + i] + stemData[mergePiano + rOff]);
-          }
-          outMono[i] = mVal;
-        }
-      }
-      return { left: outMono, right: outMono };
-    }
-
-    const outLeft = new Float32Array(copyLen);
-    const outRight = new Float32Array(copyLen);
+    const outLeft = new Float32Array(copy22k);
+    const outRight = monoMode ? outLeft : new Float32Array(copy22k);
 
     if (stem.onnxIndex < numStems) {
       const base = stem.onnxIndex * segStride;
@@ -467,17 +620,40 @@ async function inferSingleStemWindow(
         stem.mergePianoIndex !== undefined && stem.mergePianoIndex < numStems
           ? stem.mergePianoIndex * segStride
           : -1;
+      const max44 = MODEL_SEGMENT_44K - 1;
 
-      for (let i = 0; i < copyLen; i++) {
-        const rOff = SEGMENT_SAMPLES + i;
-        let lVal = stemData[base + i];
-        let rVal = stemData[base + rOff];
+      // 3-tap anti-alias decimation 44,100 Hz -> 22,050 Hz: [0.25, 0.5, 0.25]
+      for (let i = 0; i < copy22k; i++) {
+        const p = i * 2;
+        const pm = p > 0 ? p - 1 : 0;
+        const pp = p < max44 ? p + 1 : max44;
+
+        let lVal =
+          0.25 * stemData[base + pm] +
+          0.5 * stemData[base + p] +
+          0.25 * stemData[base + pp];
+        let rVal =
+          0.25 * stemData[base + MODEL_SEGMENT_44K + pm] +
+          0.5 * stemData[base + MODEL_SEGMENT_44K + p] +
+          0.25 * stemData[base + MODEL_SEGMENT_44K + pp];
+
         if (mergePiano >= 0) {
-          lVal += stemData[mergePiano + i];
-          rVal += stemData[mergePiano + rOff];
+          lVal +=
+            0.25 * stemData[mergePiano + pm] +
+            0.5 * stemData[mergePiano + p] +
+            0.25 * stemData[mergePiano + pp];
+          rVal +=
+            0.25 * stemData[mergePiano + MODEL_SEGMENT_44K + pm] +
+            0.5 * stemData[mergePiano + MODEL_SEGMENT_44K + p] +
+            0.25 * stemData[mergePiano + MODEL_SEGMENT_44K + pp];
         }
-        outLeft[i] = lVal;
-        outRight[i] = rVal;
+
+        if (monoMode) {
+          outLeft[i] = 0.5 * (lVal + rVal);
+        } else {
+          outLeft[i] = lVal;
+          outRight[i] = rVal;
+        }
       }
     }
 
@@ -495,64 +671,62 @@ async function inferSingleStemWindow(
 }
 
 /**
- * Run inference for ONE chunk using the adaptive block size:
- * - 8s: single ~7.8s pass
- * - 4s: sequential 4-second sub-blocks (0.75s overlap)
- * - 2s: sequential 2-second sub-blocks (0.5s overlap)
- * - 1s (+ MONO): sequential 1-second mono sub-blocks (0.25s overlap)
+ * Process ONE disk chunk (`validLen` @ 22,050 Hz, e.g. 20s on WebGPU or 8s on WASM)
+ * using adaptive sub-windows (`chunkDurationSec`: 20 -> 10 -> 8 -> 5 -> 2s, capped at
+ * the model's 7.8s window) with smooth linear overlap crossfade and 50ms GC pauses.
  */
-async function inferChunkAdaptive(
-  session: ort.InferenceSession,
-  chunkBuf: Float32Array,
-  inLeft: Float32Array,
-  inRight: Float32Array,
-  validLen: number,
+async function inferChunkAdaptive22k(
+  ortMod: OrtModule,
+  session: OrtTypes.InferenceSession,
+  chunkBuf44k: Float32Array,
+  inLeft22k: Float32Array,
+  inRight22k: Float32Array,
+  validLen22k: number,
   stem: StemSpec,
-  durationSec: ChunkDurationSec,
+  chunkDurationSec: ChunkDurationSec,
   monoMode: boolean
 ): Promise<{ left: Float32Array; right: Float32Array }> {
-  if (durationSec === 8 && !monoMode) {
-    return inferSingleStemWindow(
+  const maxSubSamples = Math.min(
+    MODEL_SEGMENT_22K,
+    Math.round(chunkDurationSec * PROCESS_SAMPLE_RATE)
+  );
+
+  if (validLen22k <= maxSubSamples) {
+    return inferModelFrame22k(
+      ortMod,
       session,
-      chunkBuf,
-      inLeft,
-      inRight,
+      chunkBuf44k,
+      inLeft22k,
+      inRight22k,
       0,
-      validLen,
+      validLen22k,
       stem,
-      false
+      monoMode
     );
   }
 
-  const subSamples =
-    durationSec === 4
-      ? 4 * SAMPLE_RATE
-      : durationSec === 2
-        ? 2 * SAMPLE_RATE
-        : 1 * SAMPLE_RATE;
-  const subOverlap =
-    durationSec === 4
-      ? Math.round(0.75 * SAMPLE_RATE)
-      : durationSec === 2
-        ? Math.round(0.5 * SAMPLE_RATE)
-        : Math.round(0.25 * SAMPLE_RATE);
-  const subStride = Math.max(1, subSamples - subOverlap);
+  const subOverlap = Math.min(
+    MODEL_SUB_OVERLAP_22K,
+    Math.floor(maxSubSamples * 0.25)
+  );
+  const subStride = Math.max(1, maxSubSamples - subOverlap);
 
-  const outLeft = new Float32Array(validLen);
-  const outRight = monoMode ? outLeft : new Float32Array(validLen);
+  const outLeft = new Float32Array(validLen22k);
+  const outRight = monoMode ? outLeft : new Float32Array(validLen22k);
 
   let subStart = 0;
   let prevEnd = 0;
   let subIndex = 0;
 
-  while (subStart < validLen) {
-    const subLen = Math.min(subSamples, validLen - subStart);
-    let subResult: { left: Float32Array; right: Float32Array } | null =
-      await inferSingleStemWindow(
+  while (subStart < validLen22k) {
+    const subLen = Math.min(maxSubSamples, validLen22k - subStart);
+    let subRes: { left: Float32Array; right: Float32Array } | null =
+      await inferModelFrame22k(
+        ortMod,
         session,
-        chunkBuf,
-        inLeft,
-        inRight,
+        chunkBuf44k,
+        inLeft22k,
+        inRight22k,
         subStart,
         subLen,
         stem,
@@ -564,24 +738,23 @@ async function inferChunkAdaptive(
       const dst = subStart + i;
       if (i < overlapLen && overlapLen > 0) {
         const alpha = (i + 0.5) / overlapLen;
-        outLeft[dst] = outLeft[dst] * (1 - alpha) + subResult.left[i] * alpha;
+        outLeft[dst] = outLeft[dst] * (1 - alpha) + subRes.left[i] * alpha;
         if (!monoMode) {
-          outRight[dst] =
-            outRight[dst] * (1 - alpha) + subResult.right[i] * alpha;
+          outRight[dst] = outRight[dst] * (1 - alpha) + subRes.right[i] * alpha;
         }
       } else {
-        outLeft[dst] = subResult.left[i];
+        outLeft[dst] = subRes.left[i];
         if (!monoMode) {
-          outRight[dst] = subResult.right[i];
+          outRight[dst] = subRes.right[i];
         }
       }
     }
 
-    subResult = null;
+    subRes = null;
     prevEnd = subStart + subLen;
     await sleep(GC_PAUSE_MS);
 
-    if (prevEnd >= validLen) break;
+    if (prevEnd >= validLen22k) break;
     subStart += subStride;
     subIndex++;
   }
@@ -590,32 +763,41 @@ async function inferChunkAdaptive(
 }
 
 /**
- * Assemble ONE finished stem sequentially from IndexedDB disk chunks into a
- * 16-bit Stereo WAV Blob using streaming 1s linear crossfade overlap-add.
+ * Assemble ONE finished stem sequentially from 22,050 Hz IndexedDB disk chunks,
+ * applying 1s linear crossfade overlap-add and streaming 2x cubic upsample
+ * directly into a 44,100 Hz 16-bit Stereo WAV Blob!
  */
-async function assembleStemWavFromDisk(
+async function assembleStemWav44kFrom22kDisk(
   stemId: string,
   numChunks: number,
-  totalSamples: number,
-  sampleRate: number,
+  totalSamples22k: number,
+  outerChunkSamples: number,
+  overlapSamples: number,
   refStd: number
 ): Promise<Blob> {
-  const header = buildStereoWavHeader(totalSamples, sampleRate);
+  const strideSamples = outerChunkSamples - overlapSamples;
+  const totalSamples44k = totalSamples22k * 2;
+  const header = buildStereoWavHeader(totalSamples44k, EXPORT_SAMPLE_RATE);
   const blobParts: BlobPart[] = [header];
 
   let prevTailL: Float32Array | null = null;
   let prevTailR: Float32Array | null = null;
-  const crossfadeL = new Float32Array(OVERLAP_SAMPLES);
-  const crossfadeR = new Float32Array(OVERLAP_SAMPLES);
+  const crossfadeL = new Float32Array(overlapSamples);
+  const crossfadeR = new Float32Array(overlapSamples);
 
   for (let c = 0; c < numChunks; c++) {
     let rec = await loadStemChunkFromDisk(stemId, c);
     if (!rec) {
-      // Defensive silence fallback if a chunk record was missing
-      const start = c * STRIDE_SAMPLES;
-      const validLen = Math.min(SEGMENT_SAMPLES, totalSamples - start);
+      const start = c * strideSamples;
+      const validLen = Math.min(outerChunkSamples, totalSamples22k - start);
       const zeros = new Float32Array(validLen);
-      rec = { start, validLen, left: zeros, right: zeros, filledWithSilence: true };
+      rec = {
+        start,
+        validLen,
+        left: zeros,
+        right: zeros,
+        filledWithSilence: true,
+      };
     }
 
     const isFirst = c === 0;
@@ -624,51 +806,57 @@ async function assembleStemWavFromDisk(
 
     if (numChunks === 1) {
       blobParts.push(
-        encodeInterleavedPcm16Slice(rec.left, rec.right, 0, validLen, refStd)
-      );
-    } else if (isFirst) {
-      blobParts.push(
-        encodeInterleavedPcm16Slice(
+        encodeUpsampled2xInterleavedPcm16Slice(
           rec.left,
           rec.right,
           0,
-          STRIDE_SAMPLES,
+          validLen,
           refStd
         )
       );
-      prevTailL = rec.left.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
-      prevTailR = rec.right.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
+    } else if (isFirst) {
+      blobParts.push(
+        encodeUpsampled2xInterleavedPcm16Slice(
+          rec.left,
+          rec.right,
+          0,
+          strideSamples,
+          refStd
+        )
+      );
+      prevTailL = rec.left.slice(strideSamples, outerChunkSamples);
+      prevTailR = rec.right.slice(strideSamples, outerChunkSamples);
     } else {
-      const overlapLen = Math.min(
-        OVERLAP_SAMPLES,
+      const ovLen = Math.min(
+        overlapSamples,
         validLen,
         prevTailL ? prevTailL.length : 0
       );
-      if (overlapLen > 0 && prevTailL && prevTailR) {
-        for (let i = 0; i < overlapLen; i++) {
-          const alpha = (i + 0.5) / overlapLen;
+      if (ovLen > 0 && prevTailL && prevTailR) {
+        for (let i = 0; i < ovLen; i++) {
+          const alpha = (i + 0.5) / ovLen;
           crossfadeL[i] = prevTailL[i] * (1 - alpha) + rec.left[i] * alpha;
           crossfadeR[i] = prevTailR[i] * (1 - alpha) + rec.right[i] * alpha;
         }
         blobParts.push(
-          encodeInterleavedPcm16Slice(
+          encodeUpsampled2xInterleavedPcm16Slice(
             crossfadeL,
             crossfadeR,
             0,
-            overlapLen,
+            ovLen,
             refStd
           )
         );
       }
 
       if (isLast) {
-        const remLen = validLen - overlapLen;
+        const remLen = validLen - ovLen;
         if (remLen > 0) {
           blobParts.push(
-            encodeInterleavedPcm16Slice(
+            encodeUpsampled2xInterleavedPcm16Slice(
               rec.left,
               rec.right,
-              overlapLen,
+              ovLen,
               remLen,
               refStd
             )
@@ -677,20 +865,20 @@ async function assembleStemWavFromDisk(
         prevTailL = null;
         prevTailR = null;
       } else {
-        const midLen = STRIDE_SAMPLES - overlapLen;
+        const midLen = strideSamples - ovLen;
         if (midLen > 0) {
           blobParts.push(
-            encodeInterleavedPcm16Slice(
+            encodeUpsampled2xInterleavedPcm16Slice(
               rec.left,
               rec.right,
-              overlapLen,
+              ovLen,
               midLen,
               refStd
             )
           );
         }
-        prevTailL = rec.left.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
-        prevTailR = rec.right.slice(STRIDE_SAMPLES, SEGMENT_SAMPLES);
+        prevTailL = rec.left.slice(strideSamples, outerChunkSamples);
+        prevTailR = rec.right.slice(strideSamples, outerChunkSamples);
       }
     }
 
@@ -702,13 +890,16 @@ async function assembleStemWavFromDisk(
   return wavBlob;
 }
 
-self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
+self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
   if (evt.data?.type !== "separate") return;
 
   const {
     filename,
-    totalSamples,
-    sampleRate,
+    processSampleRate,
+    exportSampleRate,
+    totalSamples22k,
+    outerChunkSamples,
+    overlapSamples,
     numChunks,
     refMean,
     refStd,
@@ -717,6 +908,13 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
     ortWasmPath,
     baseUrl,
   } = evt.data;
+
+  const strideSamples = outerChunkSamples - overlapSamples;
+  let activeBackend: ComputeBackend = evt.data.backend;
+  let fellBackToWasm: boolean = Boolean(evt.data.fellBackToWasm);
+  let backendNotice: string | undefined = fellBackToWasm
+    ? "Tu PC no tiene WebGPU, usando Modo Compatible"
+    : undefined;
 
   let currentStemIdx = Math.max(0, startStemIdx);
   let currentChunkIdx = Math.max(0, startChunkIdx);
@@ -733,22 +931,23 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
     return Math.min(97, Math.max(maxPercent, Math.round(20 + frac * 77)));
   };
 
-  let chunkBuf: Float32Array | null = null;
+  let chunkBuf44k: Float32Array | null = null;
   let inputChunkRef: Awaited<ReturnType<typeof loadInputChunkFromDisk>> = null;
   let stemChunkRef: { left: Float32Array; right: Float32Array } | null = null;
 
   try {
-    // If resuming right after the last chunk of a stem was already saved, assemble WAV first (no ONNX needed!)
+    // If resuming right after the last chunk of a stem finished, assemble 44.1k WAV first (no ONNX needed)
     while (
       currentStemIdx < SEQUENTIAL_STEMS.length &&
       currentChunkIdx >= numChunks
     ) {
       const doneStem = SEQUENTIAL_STEMS[currentStemIdx];
-      let wavBlob: Blob | null = await assembleStemWavFromDisk(
+      let wavBlob: Blob | null = await assembleStemWav44kFrom22kDisk(
         doneStem.id,
         numChunks,
-        totalSamples,
-        sampleRate,
+        totalSamples22k,
+        outerChunkSamples,
+        overlapSamples,
         refStd
       );
       await saveStemWavBlobToDisk(doneStem.id, wavBlob);
@@ -760,11 +959,16 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       maxPercent = mapUnitsToPercent(currentStemIdx * numChunks);
       await saveCheckpointToDisk({
         filename,
-        totalSamples,
-        sampleRate,
+        processSampleRate,
+        exportSampleRate,
+        totalSamples22k,
+        outerChunkSamples,
+        overlapSamples,
         numChunks,
         refMean,
         refStd,
+        backend: activeBackend,
+        fellBackToWasm,
         stemIdx: currentStemIdx,
         chunkIdx: 0,
         chunkDurationSec,
@@ -780,7 +984,8 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
     if (currentStemIdx >= SEQUENTIAL_STEMS.length) {
       self.postMessage({
         type: "done",
-        sampleRate,
+        backend: activeBackend,
+        fellBackToWasm,
         maxPercent: 97,
         silenceChunks,
       });
@@ -792,6 +997,7 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       currentStemIdx * numChunks + currentChunkIdx + 1
     );
     const initialDetail = buildChunkDetail(
+      activeBackend,
       firstGlobalChunk,
       totalUnits,
       intentosChunkActual + 1,
@@ -799,22 +1005,34 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       chunkMono
     );
 
-    // Load quantized model ONCE in 1-thread low-RAM mode
-    const session = await createSingleThreadSession(
+    // 1) Initialize WebGPU (FP16) first, with automatic silent fallback to WASM CPU
+    const initRes = await createWebGpuOrWasmSession(
+      activeBackend,
       ortWasmPath,
       baseUrl,
       maxPercent,
-      initialDetail
+      initialDetail,
+      backendNotice
     );
+    const ortMod = initRes.ort;
+    const session = initRes.session;
+    activeBackend = initRes.backend;
+    if (initRes.fellBackToWasm) {
+      fellBackToWasm = true;
+      backendNotice = initRes.backendNotice;
+      // When falling back to WASM, cap sub-window to <= 8s
+      if (chunkDurationSec > 8) {
+        chunkDurationSec = 8;
+      }
+    }
 
-    const totalSec = totalSamples / sampleRate;
+    const totalSec = totalSamples22k / processSampleRate;
     const sepStartMs = performance.now();
     let sessionProcessedUnits = 0;
 
-    // Single reusable ONNX input buffer (2 * 343,980 floats = 2.75 MB total)
-    chunkBuf = new Float32Array(2 * SEGMENT_SAMPLES);
+    chunkBuf44k = new Float32Array(2 * MODEL_SEGMENT_44K);
 
-    // GOLDEN RULE: 1 STEM AT A TIME, 1 CHUNK AT A TIME
+    // 2) STRICTLY SEQUENTIAL: 1 stem at a time, 1 chunk at a time
     for (
       let stemIdx = currentStemIdx;
       stemIdx < SEQUENTIAL_STEMS.length;
@@ -823,17 +1041,22 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       currentStemIdx = stemIdx;
       const stem = SEQUENTIAL_STEMS[stemIdx];
 
-      // Skip entire stem if its finished WAV is ALREADY saved in IndexedDB!
+      // Skip entire stem if its finished 44.1k WAV is already saved on disk
       if (await hasStemWavBlobOnDisk(stem.id)) {
         const nextStemIdx = stemIdx + 1;
         maxPercent = mapUnitsToPercent(nextStemIdx * numChunks);
         await saveCheckpointToDisk({
           filename,
-          totalSamples,
-          sampleRate,
+          processSampleRate,
+          exportSampleRate,
+          totalSamples22k,
+          outerChunkSamples,
+          overlapSamples,
           numChunks,
           refMean,
           refStd,
+          backend: activeBackend,
+          fellBackToWasm,
           stemIdx: nextStemIdx,
           chunkIdx: 0,
           chunkDurationSec,
@@ -849,8 +1072,6 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       }
 
       const firstChunk = stemIdx === startStemIdx ? currentChunkIdx : 0;
-
-      // Only clear output_chunks when starting a brand-new stem from chunk 0
       if (firstChunk === 0) {
         await clearOutputChunksStore();
       }
@@ -860,17 +1081,22 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
         const chunkKey = `${stemIdx}_${c}`;
         const globalChunkNum = stemIdx * numChunks + c + 1;
 
-        // SKIP chunks already saved in IndexedDB (never re-process finished chunks!)
+        // Skip chunks already saved in IndexedDB
         if (await hasStemChunkOnDisk(stem.id, c)) {
           const completedAfterSkip = stemIdx * numChunks + (c + 1);
           maxPercent = mapUnitsToPercent(completedAfterSkip);
           await saveCheckpointToDisk({
             filename,
-            totalSamples,
-            sampleRate,
+            processSampleRate,
+            exportSampleRate,
+            totalSamples22k,
+            outerChunkSamples,
+            overlapSamples,
             numChunks,
             refMean,
             refStd,
+            backend: activeBackend,
+            fellBackToWasm,
             stemIdx,
             chunkIdx: c + 1,
             chunkDurationSec,
@@ -884,7 +1110,6 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
           continue;
         }
 
-        // Reset failure counter when moving to a different chunk
         if (ultimoChunkFallido !== null && ultimoChunkFallido !== chunkKey) {
           intentosChunkActual = 0;
           ultimoChunkFallido = null;
@@ -900,7 +1125,7 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
         const validLen = inputChunkRef.validLen;
         const processedSec = Math.min(
           totalSec,
-          (chunkStart + validLen) / sampleRate
+          (chunkStart + validLen) / processSampleRate
         );
 
         const completedBefore = stemIdx * numChunks + c;
@@ -914,9 +1139,13 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
                 1,
                 Math.round((elapsedSec / sessionProcessedUnits) * remainingUnits)
               )
-            : Math.max(10, Math.round(remainingUnits * 12));
+            : Math.max(
+                5,
+                Math.round(remainingUnits * (activeBackend === "webgpu" ? 3 : 10))
+              );
 
         const detailText = buildChunkDetail(
+          activeBackend,
           globalChunkNum,
           totalUnits,
           intentosChunkActual + 1,
@@ -928,20 +1157,24 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
           phase: "separating",
           percent: maxPercent,
           message: buildWorkingStatusMessage(
+            activeBackend,
             stemIdx,
             stem.label,
             processedSec,
             totalSec
           ),
           chunkDetail: detailText,
+          backend: activeBackend,
+          backendNotice,
           etaSeconds: eta,
           downloadingModel: false,
           paused: false,
         });
 
-        stemChunkRef = await inferChunkAdaptive(
+        stemChunkRef = await inferChunkAdaptive22k(
+          ortMod,
           session,
-          chunkBuf,
+          chunkBuf44k,
           inputChunkRef.left,
           inputChunkRef.right,
           validLen,
@@ -950,7 +1183,6 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
           chunkMono
         );
 
-        // Save finished stem chunk to IndexedDB
         await saveStemChunkToDisk(stem.id, c, {
           start: chunkStart,
           validLen,
@@ -958,11 +1190,9 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
           right: stemChunkRef.right,
         });
 
-        // Release ALL chunk references immediately
         inputChunkRef = null;
         stemChunkRef = null;
 
-        // Chunk succeeded! Reset failure counter and mono fallback for next chunk
         intentosChunkActual = 0;
         ultimoChunkFallido = null;
         chunkMono = false;
@@ -973,11 +1203,16 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
 
         await saveCheckpointToDisk({
           filename,
-          totalSamples,
-          sampleRate,
+          processSampleRate,
+          exportSampleRate,
+          totalSamples22k,
+          outerChunkSamples,
+          overlapSamples,
           numChunks,
           refMean,
           refStd,
+          backend: activeBackend,
+          fellBackToWasm,
           stemIdx,
           chunkIdx: c + 1,
           chunkDurationSec,
@@ -989,7 +1224,6 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
           updatedAt: Date.now(),
         });
 
-        // Wait 50ms for browser GC
         await sleep(GC_PAUSE_MS);
 
         const postElapsed = (performance.now() - sepStartMs) / 1000;
@@ -1006,25 +1240,29 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
           phase: "separating",
           percent: maxPercent,
           message: buildWorkingStatusMessage(
+            activeBackend,
             stemIdx,
             stem.label,
             processedSec,
             totalSec
           ),
           chunkDetail: detailText,
+          backend: activeBackend,
+          backendNotice,
           etaSeconds: postEta,
           downloadingModel: false,
           paused: false,
         });
       }
 
-      // Assemble finished stem WAV sequentially from IndexedDB disk chunks
+      // Assemble finished 44,100 Hz Stereo WAV from 22,050 Hz disk chunks
       currentChunkIdx = numChunks;
-      let wavBlob: Blob | null = await assembleStemWavFromDisk(
+      let wavBlob: Blob | null = await assembleStemWav44kFrom22kDisk(
         stem.id,
         numChunks,
-        totalSamples,
-        sampleRate,
+        totalSamples22k,
+        outerChunkSamples,
+        overlapSamples,
         refStd
       );
       await saveStemWavBlobToDisk(stem.id, wavBlob);
@@ -1035,11 +1273,16 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       maxPercent = mapUnitsToPercent(nextStemIdx * numChunks);
       await saveCheckpointToDisk({
         filename,
-        totalSamples,
-        sampleRate,
+        processSampleRate,
+        exportSampleRate,
+        totalSamples22k,
+        outerChunkSamples,
+        overlapSamples,
         numChunks,
         refMean,
         refStd,
+        backend: activeBackend,
+        fellBackToWasm,
         stemIdx: nextStemIdx,
         chunkIdx: 0,
         chunkDurationSec,
@@ -1056,18 +1299,18 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       await sleep(GC_PAUSE_MS);
     }
 
-    chunkBuf = null;
+    chunkBuf44k = null;
     await releaseSessionSafe();
 
     self.postMessage({
       type: "done",
-      sampleRate,
+      backend: activeBackend,
+      fellBackToWasm,
       maxPercent,
       silenceChunks,
     });
   } catch (err) {
-    // Release large local refs BEFORE cleanup
-    chunkBuf = null;
+    chunkBuf44k = null;
     inputChunkRef = null;
     stemChunkRef = null;
 
@@ -1085,9 +1328,11 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       intentosChunkActual = 1;
     }
 
-    // REAL MEMORY CLEANUP BEFORE ANY RETRY (1000ms -> dispose -> release -> gc -> 500ms)
+    // Real memory cleanup before any retry (1000ms -> dispose -> release -> gc -> 500ms)
     await forceRealMemoryCleanup();
 
+    let nextBackend: ComputeBackend = activeBackend;
+    let nextFellBack = fellBackToWasm;
     let nextDurationSec: ChunkDurationSec = chunkDurationSec;
     let nextMono = chunkMono;
     let nextStemIdx = currentStemIdx;
@@ -1101,31 +1346,36 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
         `FALLÓ chunk ${globalChunkNum}, intento 1, error: ${errMsg}, esperando 3s y liberando memoria`
       );
     } else if (intentosChunkActual === 2) {
-      nextDurationSec = chunkDurationSec > 4 ? 4 : chunkDurationSec;
+      nextDurationSec = halveChunkDuration(chunkDurationSec);
+      // If WebGPU failed twice on the same chunk, fall back cleanly to WASM CPU
+      if (activeBackend === "webgpu") {
+        nextBackend = "wasm";
+        nextFellBack = true;
+        if (nextDurationSec > 8) nextDurationSec = 8;
+      }
       console.error(
-        `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDurationSec}s`
+        `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDurationSec}s (${nextBackend})`
       );
     } else if (intentosChunkActual === 3) {
-      nextDurationSec = 2;
+      nextDurationSec = halveChunkDuration(chunkDurationSec);
       console.error(
-        `FALLÓ chunk ${globalChunkNum}, intento 3, error: ${errMsg}, bajando a 2s y recargando modelo limpio`
+        `FALLÓ chunk ${globalChunkNum}, intento 3, error: ${errMsg}, bajando a ${nextDurationSec}s y recargando modelo limpio`
       );
       await clearCachedModelBuffer(MODEL_CACHE_KEY);
     } else if (intentosChunkActual === 4) {
-      nextDurationSec = 1;
+      nextDurationSec = 2;
       nextMono = true;
       console.error(
-        `FALLÓ chunk ${globalChunkNum}, intento 4, error: ${errMsg}, bajando a 1s en modo MONO`
+        `FALLÓ chunk ${globalChunkNum}, intento 4, error: ${errMsg}, bajando a 2s en modo MONO`
       );
     } else {
-      // 5th failure on this chunk -> NEVER loop infinitely! Fill with silence & move on!
       console.error(
         `FALLÓ chunk ${globalChunkNum}, intento ${intentosChunkActual}, error: ${errMsg}, rellenando con silencio y avanzando al siguiente chunk`
       );
       const stemSpec = SEQUENTIAL_STEMS[currentStemIdx];
       if (stemSpec && currentChunkIdx < numChunks) {
-        const start = currentChunkIdx * STRIDE_SAMPLES;
-        const validLen = Math.min(SEGMENT_SAMPLES, totalSamples - start);
+        const start = currentChunkIdx * strideSamples;
+        const validLen = Math.min(outerChunkSamples, totalSamples22k - start);
         const silence = new Float32Array(validLen);
         await saveStemChunkToDisk(stemSpec.id, currentChunkIdx, {
           start,
@@ -1143,16 +1393,16 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
       nextIntentos = 0;
       nextUltimo = null;
       nextMono = false;
-      nextDurationSec = 4; // Resume next chunk conservatively at 4s
+      nextDurationSec = nextBackend === "webgpu" ? 10 : 5;
 
-      // If that was the last chunk of this stem, assemble WAV right now without needing ONNX!
       if (stemSpec && nextChunkIdx >= numChunks) {
         try {
-          let wavBlob: Blob | null = await assembleStemWavFromDisk(
+          let wavBlob: Blob | null = await assembleStemWav44kFrom22kDisk(
             stemSpec.id,
             numChunks,
-            totalSamples,
-            sampleRate,
+            totalSamples22k,
+            outerChunkSamples,
+            overlapSamples,
             refStd
           );
           await saveStemWavBlobToDisk(stemSpec.id, wavBlob);
@@ -1165,19 +1415,23 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
         nextChunkIdx = 0;
         maxPercent = mapUnitsToPercent(nextStemIdx * numChunks);
       } else {
-        const completedAfterSilence = currentStemIdx * numChunks + nextChunkIdx;
-        maxPercent = mapUnitsToPercent(completedAfterSilence);
+        maxPercent = mapUnitsToPercent(currentStemIdx * numChunks + nextChunkIdx);
       }
     }
 
     try {
       await saveCheckpointToDisk({
         filename,
-        totalSamples,
-        sampleRate,
+        processSampleRate,
+        exportSampleRate,
+        totalSamples22k,
+        outerChunkSamples,
+        overlapSamples,
         numChunks,
         refMean,
         refStd,
+        backend: nextBackend,
+        fellBackToWasm: nextFellBack,
         stemIdx: nextStemIdx,
         chunkIdx: nextChunkIdx,
         chunkDurationSec: nextDurationSec,
@@ -1189,12 +1443,14 @@ self.onmessage = async (evt: MessageEvent<SeparateResumeMsg>) => {
         updatedAt: Date.now(),
       });
     } catch {
-      // ignore checkpoint save failure
+      // ignore
     }
 
     self.postMessage({
       type: "paused_recover",
       handledByWorker: true,
+      backend: nextBackend,
+      fellBackToWasm: nextFellBack,
       stemIdx: nextStemIdx,
       chunkIdx: nextChunkIdx,
       chunkDurationSec: nextDurationSec,

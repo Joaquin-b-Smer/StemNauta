@@ -7,6 +7,7 @@ import {
   PauseCircle,
   ShieldCheck,
   X,
+  Zap,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -31,11 +32,21 @@ export function SeparationPanel({
   const pct = Math.max(1, Math.min(100, Math.round(progress.percent)));
   const isPhase1 = progress.phase === "downloading" || progress.downloadingModel;
   const isPaused = Boolean(progress.paused);
+  const isGpu =
+    progress.backend === "webgpu" ||
+    (progress.backend === undefined && Boolean(device?.is_gpu));
+
+  const engineBadgeText = isGpu
+    ? "WebGPU (GPU FP16)"
+    : "Modo Compatible (CPU) - Más lento";
+
   const phaseLabel = isPaused
-    ? "Pausa automática de memoria • Reanudando solo"
+    ? "Pausa automática • Reanudando solo"
     : isPhase1
-      ? "Fase 1 de 2 • Descargando modelo de IA"
-      : "Fase 2 de 2 • Modo Secuencial (1 pista por vez)";
+      ? "Fase 1 de 2 • Descargando modelo de IA FP16"
+      : isGpu
+        ? "Fase 2 de 2 • WebGPU (GPU FP16) • Calidad Media"
+        : "Fase 2 de 2 • Modo Compatible (CPU) • Calidad Media";
 
   return (
     <Card className="mx-auto max-w-3xl animate-fade-up p-6 sm:p-8">
@@ -57,10 +68,12 @@ export function SeparationPanel({
                   ? `Pausado un momento... ${pct}%`
                   : isPhase1
                     ? `Descargando modelo de IA... ${pct}%`
-                    : `Separando... ${pct}%`}
+                    : isGpu
+                      ? `Separando con tu GPU (WebGPU)... ${pct}%`
+                      : `Modo Compatible (CPU) - Más lento... ${pct}%`}
               </h2>
               <Badge variant="beta" className="text-[11px]">
-                5 pistas + Click
+                5 pistas • Calidad Media
               </Badge>
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -71,12 +84,14 @@ export function SeparationPanel({
         </div>
 
         <div className="flex items-center gap-2">
-          {device && (
-            <Badge variant="outline" className="py-1 text-xs">
+          <Badge variant="outline" className="py-1 text-xs">
+            {isGpu ? (
+              <Zap className="h-3.5 w-3.5 text-[#FACC15]" />
+            ) : (
               <Cpu className="h-3.5 w-3.5" />
-              {device.label}
-            </Badge>
-          )}
+            )}
+            {engineBadgeText}
+          </Badge>
           <Button
             type="button"
             variant="outline"
@@ -90,9 +105,20 @@ export function SeparationPanel({
         </div>
       </div>
 
-      {/* Always-visible Sequential Auto-Resume Banner */}
+      {/* Fallback Notice if PC doesn't have WebGPU */}
+      {!isGpu && (
+        <div className="mt-4 flex items-center gap-2 rounded-xl border border-border bg-secondary/60 px-4 py-2.5 text-xs font-semibold text-foreground/90">
+          <Cpu className="h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+          <span>
+            {progress.backendNotice ??
+              "Tu PC no tiene WebGPU, usando Modo Compatible"}
+          </span>
+        </div>
+      )}
+
+      {/* Always-visible Engine & Auto-Resume Banner */}
       <div
-        className={`mt-5 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs leading-relaxed ${
+        className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs leading-relaxed ${
           isPaused
             ? "border-amber-500/45 bg-amber-500/15 text-foreground"
             : "border-[#FACC15]/35 bg-[#FACC15]/10 text-foreground"
@@ -106,10 +132,17 @@ export function SeparationPanel({
         <span>
           {isPaused ? (
             <strong>{progress.message}</strong>
+          ) : isGpu ? (
+            <>
+              <strong>WebGPU (FP16) • Calidad Media:</strong> procesando las 5 pistas de a
+              una por vez en 22050Hz (con upsample final a 44100Hz). Si se pausa, continúa
+              solo. No cierres esta pestaña.
+            </>
           ) : (
             <>
-              <strong>Modo Secuencial:</strong> de a una pista a la vez para que funcione
-              en cualquier PC. Si se pausa, continúa solo. No cierres esta pestaña.
+              <strong>Modo Compatible (CPU) - Más lento:</strong> procesando las 5 pistas de
+              a una por vez en 22050Hz (con upsample final a 44100Hz). Si se pausa, continúa
+              solo. No cierres esta pestaña.
             </>
           )}
         </span>
@@ -124,7 +157,7 @@ export function SeparationPanel({
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
           }`}
         >
-          1. Modelo de IA {isPhase1 ? "Descargando..." : "Listo"}
+          1. Modelo Demucs FP16 {isPhase1 ? "Descargando..." : "Listo"}
         </div>
         <div
           className={`rounded-xl border px-3 py-2 font-semibold ${
@@ -133,7 +166,7 @@ export function SeparationPanel({
               : "border-border bg-secondary/40 text-muted-foreground"
           }`}
         >
-          2. Separación secuencial {!isPhase1 ? `(${pct}%)` : "En espera"}
+          2. Separación 5 pistas {!isPhase1 ? `(${pct}%)` : "En espera"}
         </div>
       </div>
 
@@ -179,7 +212,7 @@ export function SeparationPanel({
 
       {isPhase1 && (
         <div className="mt-5 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/10 px-4 py-3 text-xs leading-relaxed text-foreground/90">
-          <strong>Descarga única inicial (~130 MB):</strong> el modelo Demucs ONNX se guarda
+          <strong>Descarga única inicial (~130 MB):</strong> el modelo Demucs FP16 se guarda
           automáticamente en el caché de tu navegador (IndexedDB). Las próximas separaciones
           no volverán a descargarlo y funcionarán <strong>100% offline</strong>.
         </div>

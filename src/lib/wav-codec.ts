@@ -1,7 +1,7 @@
 /**
- * Pure, DOM-free 16-bit PCM Stereo WAV encoder & decoder.
- * Shared safely between the Demucs Web Worker, browser separation pipeline,
- * and browser exporter (never pulls JSZip or LameJS into the Web Worker).
+ * Pure, DOM-free 16-bit PCM Stereo WAV encoder, decoder & 2x (22050Hz -> 44100Hz)
+ * streaming cubic upsampler.
+ * Shared safely between the Demucs Web Worker, browser pipeline, and exporter.
  */
 
 import type { StereoAudio } from "@/lib/pitch-stretch";
@@ -62,6 +62,104 @@ export function encodeInterleavedPcm16Slice(
     pos += 2;
   }
   return new Uint8Array(bytes);
+}
+
+/**
+ * Streaming 2x upsample (22,050 Hz -> 44,100 Hz) using smooth 4-point Catmull-Rom
+ * cubic interpolation, writing directly into interleaved 16-bit Stereo PCM bytes.
+ * Emits exactly `length * 2` stereo frames for a slice of `length` 22kHz samples.
+ */
+export function encodeUpsampled2xInterleavedPcm16Slice(
+  left: Float32Array,
+  right: Float32Array,
+  startIndex: number,
+  length: number,
+  scale = 1.0
+): Uint8Array<ArrayBuffer> {
+  const outSamples = length * 2;
+  const bytes = new ArrayBuffer(outSamples * 4);
+  const view = new DataView(bytes);
+  const maxIdx = left.length - 1;
+  let pos = 0;
+
+  const sampleAt = (arr: Float32Array, idx: number): number => {
+    if (idx < 0) return arr[0];
+    if (idx > maxIdx) return arr[maxIdx];
+    return arr[idx];
+  };
+
+  const writeSample = (val: number) => {
+    const clamped = Math.max(-1, Math.min(1, val * scale));
+    view.setInt16(
+      pos,
+      clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff,
+      true
+    );
+    pos += 2;
+  };
+
+  for (let i = 0; i < length; i++) {
+    const idx = startIndex + i;
+    // Exact original sample at even index (2*i)
+    const l0 = sampleAt(left, idx);
+    const r0 = sampleAt(right, idx);
+    writeSample(l0);
+    writeSample(r0);
+
+    // Smooth Catmull-Rom midpoint at odd index (2*i + 1)
+    const lm1 = sampleAt(left, idx - 1);
+    const l1 = sampleAt(left, idx + 1);
+    const l2 = sampleAt(left, idx + 2);
+    const lMid = 0.5625 * (l0 + l1) - 0.0625 * (lm1 + l2);
+
+    const rm1 = sampleAt(right, idx - 1);
+    const r1 = sampleAt(right, idx + 1);
+    const r2 = sampleAt(right, idx + 2);
+    const rMid = 0.5625 * (r0 + r1) - 0.0625 * (rm1 + r2);
+
+    writeSample(lMid);
+    writeSample(rMid);
+  }
+
+  return new Uint8Array(bytes);
+}
+
+/** Upsample a 22,050 Hz StereoAudio buffer cleanly to 44,100 Hz stereo Float32. */
+export function upsampleStereo2x(audio: StereoAudio): StereoAudio {
+  const n = audio.left.length;
+  const outLen = n * 2;
+  const outL = new Float32Array(outLen);
+  const outR = new Float32Array(outLen);
+  const maxIdx = Math.max(0, n - 1);
+
+  for (let i = 0; i < n; i++) {
+    const l0 = audio.left[i];
+    const r0 = audio.right[i];
+    outL[i * 2] = l0;
+    outR[i * 2] = r0;
+
+    const lm1 = audio.left[i > 0 ? i - 1 : 0];
+    const l1 = audio.left[i + 1 <= maxIdx ? i + 1 : maxIdx];
+    const l2 = audio.left[i + 2 <= maxIdx ? i + 2 : maxIdx];
+    outL[i * 2 + 1] = Math.max(
+      -1,
+      Math.min(1, 0.5625 * (l0 + l1) - 0.0625 * (lm1 + l2))
+    );
+
+    const rm1 = audio.right[i > 0 ? i - 1 : 0];
+    const r1 = audio.right[i + 1 <= maxIdx ? i + 1 : maxIdx];
+    const r2 = audio.right[i + 2 <= maxIdx ? i + 2 : maxIdx];
+    outR[i * 2 + 1] = Math.max(
+      -1,
+      Math.min(1, 0.5625 * (r0 + r1) - 0.0625 * (rm1 + r2))
+    );
+  }
+
+  return {
+    left: outL,
+    right: outR,
+    sampleRate: audio.sampleRate * 2,
+  };
 }
 
 /** Encode stereo Float32 audio into a 16-bit PCM Stereo WAV Blob. */
