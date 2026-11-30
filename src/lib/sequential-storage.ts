@@ -32,12 +32,18 @@ export interface SequentialCheckpoint {
   numChunks: number;
   refMean: number;
   refStd: number;
-  /** Active compute engine: "webgpu" whenever requestAdapter() != null, else "wasm" */
+  /** Active compute engine: "webgpu" first, switches permanently to "wasm" if incompatible */
   backend: ComputeBackend;
   /** Detected GPU adapter name when WebGPU is available */
   adapterName: string | null;
-  /** True only when navigator.gpu / requestAdapter() returned null */
+  /** True once WebGPU failed or was unavailable -> prevents ever retrying WebGPU in a loop */
+  webgpuFailed: boolean;
+  /** True when running on CPU WASM fallback */
   fellBackToWasm: boolean;
+  /** User-facing fallback notice */
+  backendNotice: string | null;
+  /** Real e.message from session/chunk error for transparent yellow banner display */
+  errorDetail: string | null;
   stemIdx: number;
   chunkIdx: number;
   /** Adaptive sub-window size in seconds: 20 -> 10 -> 5 -> 2 (or 8 -> 5 -> 2) */

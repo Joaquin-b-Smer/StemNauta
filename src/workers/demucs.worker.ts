@@ -84,7 +84,10 @@ interface SeparateWorkerMsg {
   refStd: number;
   backend: ComputeBackend;
   adapterName: string | null;
+  webgpuFailed: boolean;
   fellBackToWasm: boolean;
+  backendNotice: string | null;
+  errorDetail: string | null;
   startStemIdx: number;
   startChunkIdx: number;
   chunkDurationSec: ChunkDurationSec;
@@ -198,7 +201,8 @@ function postProgress(payload: {
   chunkDetail?: string;
   backend: ComputeBackend;
   adapterName?: string | null;
-  backendNotice?: string;
+  backendNotice?: string | null;
+  errorDetail?: string | null;
   etaSeconds: number | null;
   downloadingModel: boolean;
   paused?: boolean;
@@ -321,7 +325,8 @@ async function loadOrDownloadModel(
   backend: ComputeBackend,
   adapterName: string | null,
   chunkDetail: string,
-  backendNotice?: string
+  backendNotice?: string | null,
+  errorDetail?: string | null
 ): Promise<ArrayBuffer> {
   const fromIdb = await loadCachedModelBuffer(MODEL_CACHE_KEY);
   if (fromIdb) {
@@ -333,6 +338,7 @@ async function loadOrDownloadModel(
       backend,
       adapterName,
       backendNotice,
+      errorDetail,
       etaSeconds: 2,
       downloadingModel: false,
     });
@@ -358,6 +364,7 @@ async function loadOrDownloadModel(
           backend,
           adapterName,
           backendNotice,
+          errorDetail,
           etaSeconds: eta,
           downloadingModel: true,
         });
@@ -379,6 +386,7 @@ async function loadOrDownloadModel(
     backend,
     adapterName,
     backendNotice,
+    errorDetail,
     etaSeconds: null,
     downloadingModel: true,
   });
@@ -398,6 +406,7 @@ async function loadOrDownloadModel(
       backend,
       adapterName,
       backendNotice,
+      errorDetail,
       etaSeconds: eta,
       downloadingModel: true,
     });
@@ -447,120 +456,10 @@ async function loadWebGpuOrtModule(ortWasmPath: string): Promise<OrtModule> {
   return ortWebGpu;
 }
 
-/**
- * Exact WebGPU detection rule:
- *   if (navigator.gpu) { const adapter = await navigator.gpu.requestAdapter(); if (adapter) -> WebGPU }
- * - Forces `executionProviders: ['webgpu']` whenever `adapter != null` (NO premature timeout,
- *   NO silent fallback to CPU WASM!).
- * - Uses `executionProviders: ['wasm']` ONLY if `navigator.gpu` is absent or `requestAdapter()` returns null.
- */
-async function createAdaptiveSession(
-  ortWasmPath: string,
-  baseUrl: string,
-  floorPercent: number,
-  chunkDetail: string
-): Promise<{
-  ort: OrtModule;
-  session: OrtTypes.InferenceSession;
-  backend: ComputeBackend;
-  adapterName: string | null;
-  fellBackToWasm: boolean;
-  backendNotice?: string;
-}> {
-  if (cachedSession && activeOrt && cachedBackend) {
-    return {
-      ort: activeOrt,
-      session: cachedSession,
-      backend: cachedBackend,
-      adapterName: cachedAdapterName,
-      fellBackToWasm: cachedBackend === "wasm",
-      backendNotice:
-        cachedBackend === "wasm"
-          ? "Tu PC no tiene WebGPU, usando Modo Compatible"
-          : undefined,
-    };
-  }
-
-  // EXACT CHECK: only navigator.gpu + await navigator.gpu.requestAdapter()
-  let adapter: GPUAdapterLike | null = null;
-  const navGpu = (self.navigator as unknown as NavigatorGpuLike)?.gpu;
-  if (navGpu) {
-    adapter = await navGpu.requestAdapter();
-  }
-
-  if (adapter) {
-    const adapterName = await readAdapterName(adapter);
-    cachedAdapterName = adapterName;
-
-    let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
-      baseUrl,
-      floorPercent,
-      "webgpu",
-      adapterName,
-      chunkDetail
-    );
-
-    postProgress({
-      phase: "initializing",
-      percent: Math.max(floorPercent, 19),
-      message: `WebGPU detectado - Usando tu GPU (${adapterName}) - Iniciando shaders FP16...`,
-      chunkDetail,
-      backend: "webgpu",
-      adapterName,
-      etaSeconds: 4,
-      downloadingModel: false,
-    });
-
-    const ortGpu = await loadWebGpuOrtModule(ortWasmPath);
-    let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
-    modelBuffer = null;
-
-    // Force WebGPU executionProvider (let ORT allocate full GPU limits & FP16 shaders!)
-    const session = await ortGpu.InferenceSession.create(modelBytes, {
-      executionProviders: ["webgpu"],
-      enableCpuMemArena: false,
-      enableMemPattern: false,
-      graphOptimizationLevel: "basic",
-    });
-    modelBytes = null;
-
-    activeOrt = ortGpu;
-    cachedSession = session;
-    cachedBackend = "webgpu";
-    await sleep(GC_PAUSE_MS);
-
-    return {
-      ort: ortGpu,
-      session,
-      backend: "webgpu",
-      adapterName,
-      fellBackToWasm: false,
-    };
-  }
-
-  // ONLY reached when navigator.gpu is absent OR requestAdapter() returned null
-  const fallbackNotice = "Tu PC no tiene WebGPU, usando Modo Compatible";
-  let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
-    baseUrl,
-    floorPercent,
-    "wasm",
-    null,
-    chunkDetail,
-    fallbackNotice
-  );
-
-  postProgress({
-    phase: "initializing",
-    percent: Math.max(floorPercent, 19),
-    message: "Modo Compatible (CPU) - Más lento - Preparando motor local...",
-    chunkDetail,
-    backend: "wasm",
-    adapterName: null,
-    backendNotice: fallbackNotice,
-    etaSeconds: 4,
-    downloadingModel: false,
-  });
-
+async function createWasmStableSession(
+  modelBytes: Uint8Array,
+  ortWasmPath: string
+): Promise<{ ort: OrtModule; session: OrtTypes.InferenceSession }> {
   const ortWasm = (await import(
     "onnxruntime-web/wasm"
   )) as unknown as OrtModule;
@@ -572,31 +471,222 @@ async function createAdaptiveSession(
   ortWasm.env.wasm.simd = true;
   (ortWasm.env.wasm as unknown as { initTimeout?: number }).initTimeout = 0;
 
+  // Try graphOptimizationLevel: 'basic' first (supports ConstantOfShape in Demucs!)
+  try {
+    const session = await ortWasm.InferenceSession.create(modelBytes, {
+      executionProviders: ["wasm"],
+      graphOptimizationLevel: "basic",
+      intraOpNumThreads: 1,
+      interOpNumThreads: 1,
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+    });
+    return { ort: ortWasm, session };
+  } catch (basicErr) {
+    console.warn(
+      "[StemNauta] WASM graphOptimizationLevel='basic' falló, probando 'disabled':",
+      basicErr
+    );
+    const session = await ortWasm.InferenceSession.create(modelBytes, {
+      executionProviders: ["wasm"],
+      graphOptimizationLevel: "disabled",
+      intraOpNumThreads: 1,
+      interOpNumThreads: 1,
+      enableCpuMemArena: false,
+      enableMemPattern: false,
+    });
+    return { ort: ortWasm, session };
+  }
+}
+
+/**
+ * 1) Try WebGPU with `graphOptimizationLevel: 'basic'` (NOT 'all' — avoids TransformerMemcpy).
+ * 2) If WebGPU fails (e.g. `/real_istft/ConstantOfShape` incompatible with WebGPU EP):
+ *    NEVER loop! Immediately switch ONCE to `executionProviders: ['wasm'], graphOptimizationLevel: 'basic'`,
+ *    mark `webgpuFailed = true`, and surface the exact `e.message` in the yellow banner!
+ */
+async function createAdaptiveSession(
+  preferredBackend: ComputeBackend,
+  alreadyWebgpuFailed: boolean,
+  existingNotice: string | null,
+  existingErrorDetail: string | null,
+  ortWasmPath: string,
+  baseUrl: string,
+  floorPercent: number,
+  chunkDetail: string
+): Promise<{
+  ort: OrtModule;
+  session: OrtTypes.InferenceSession;
+  backend: ComputeBackend;
+  adapterName: string | null;
+  webgpuFailed: boolean;
+  fellBackToWasm: boolean;
+  backendNotice: string | null;
+  errorDetail: string | null;
+}> {
+  if (cachedSession && activeOrt && cachedBackend) {
+    return {
+      ort: activeOrt,
+      session: cachedSession,
+      backend: cachedBackend,
+      adapterName: cachedAdapterName,
+      webgpuFailed: alreadyWebgpuFailed || cachedBackend === "wasm",
+      fellBackToWasm: cachedBackend === "wasm",
+      backendNotice:
+        cachedBackend === "wasm"
+          ? existingNotice ?? "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)"
+          : null,
+      errorDetail: existingErrorDetail,
+    };
+  }
+
+  let adapter: GPUAdapterLike | null = null;
+  if (preferredBackend === "webgpu" && !alreadyWebgpuFailed) {
+    const navGpu = (self.navigator as unknown as NavigatorGpuLike)?.gpu;
+    if (navGpu) {
+      adapter = await navGpu.requestAdapter();
+    }
+  }
+
+  let detectedAdapterName: string | null = adapter
+    ? await readAdapterName(adapter)
+    : null;
+
+  let modelBuffer: ArrayBuffer | null = await loadOrDownloadModel(
+    baseUrl,
+    floorPercent,
+    adapter ? "webgpu" : "wasm",
+    detectedAdapterName,
+    chunkDetail,
+    adapter
+      ? null
+      : existingNotice ?? "Tu PC no tiene WebGPU, usando Modo Compatible",
+    existingErrorDetail
+  );
+
   let modelBytes: Uint8Array | null = new Uint8Array(modelBuffer);
   modelBuffer = null;
-  const session = await ortWasm.InferenceSession.create(modelBytes, {
-    executionProviders: ["wasm"],
-    intraOpNumThreads: 1,
-    interOpNumThreads: 1,
-    enableCpuMemArena: false,
-    enableMemPattern: false,
-    graphOptimizationLevel: "disabled",
+
+  // 1) Try WebGPU with `graphOptimizationLevel: "basic"` when adapter != null
+  if (adapter && preferredBackend === "webgpu" && !alreadyWebgpuFailed) {
+    cachedAdapterName = detectedAdapterName;
+    postProgress({
+      phase: "initializing",
+      percent: Math.max(floorPercent, 19),
+      message: `WebGPU detectado - Usando tu GPU (${detectedAdapterName}) - Iniciando sesión...`,
+      chunkDetail,
+      backend: "webgpu",
+      adapterName: detectedAdapterName,
+      etaSeconds: 4,
+      downloadingModel: false,
+    });
+
+    try {
+      const ortGpu = await loadWebGpuOrtModule(ortWasmPath);
+      const session = await ortGpu.InferenceSession.create(modelBytes, {
+        executionProviders: ["webgpu"],
+        graphOptimizationLevel: "basic",
+      });
+      modelBytes = null;
+
+      activeOrt = ortGpu;
+      cachedSession = session;
+      cachedBackend = "webgpu";
+      await sleep(GC_PAUSE_MS);
+
+      return {
+        ort: ortGpu,
+        session,
+        backend: "webgpu",
+        adapterName: detectedAdapterName,
+        webgpuFailed: false,
+        fellBackToWasm: false,
+        backendNotice: null,
+        errorDetail: null,
+      };
+    } catch (gpuErr) {
+      const realGpuErr =
+        gpuErr instanceof Error ? gpuErr.message : String(gpuErr);
+      console.error(
+        `[StemNauta] WebGPU incompatible con este modelo (${realGpuErr}). Cambiando inmediatamente a WASM estable (1 sola vez, sin loop).`
+      );
+
+      // IMMEDIATE 1-SHOT FALLBACK TO WASM (no retry loop!)
+      const wasmNotice =
+        "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)";
+      postProgress({
+        phase: "initializing",
+        percent: Math.max(floorPercent, 19),
+        message: `${wasmNotice}...`,
+        chunkDetail,
+        backend: "wasm",
+        adapterName: null,
+        backendNotice: wasmNotice,
+        errorDetail: realGpuErr,
+        etaSeconds: 5,
+        downloadingModel: false,
+      });
+
+      const wasmRes = await createWasmStableSession(modelBytes!, ortWasmPath);
+      modelBytes = null;
+
+      activeOrt = wasmRes.ort;
+      cachedSession = wasmRes.session;
+      cachedBackend = "wasm";
+      cachedAdapterName = null;
+      await sleep(GC_PAUSE_MS);
+
+      return {
+        ort: wasmRes.ort,
+        session: wasmRes.session,
+        backend: "wasm",
+        adapterName: null,
+        webgpuFailed: true,
+        fellBackToWasm: true,
+        backendNotice: wasmNotice,
+        errorDetail: realGpuErr,
+      };
+    }
+  }
+
+  // 2) Direct WASM path (either requestAdapter() returned null OR WebGPU already failed earlier)
+  const wasmNotice =
+    existingNotice ??
+    (alreadyWebgpuFailed
+      ? "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)"
+      : "Tu PC no tiene WebGPU, usando Modo Compatible");
+
+  postProgress({
+    phase: "initializing",
+    percent: Math.max(floorPercent, 19),
+    message: `${wasmNotice} - Preparando motor WASM...`,
+    chunkDetail,
+    backend: "wasm",
+    adapterName: null,
+    backendNotice: wasmNotice,
+    errorDetail: existingErrorDetail,
+    etaSeconds: 4,
+    downloadingModel: false,
   });
+
+  const wasmRes = await createWasmStableSession(modelBytes, ortWasmPath);
   modelBytes = null;
 
-  activeOrt = ortWasm;
-  cachedSession = session;
+  activeOrt = wasmRes.ort;
+  cachedSession = wasmRes.session;
   cachedBackend = "wasm";
   cachedAdapterName = null;
   await sleep(GC_PAUSE_MS);
 
   return {
-    ort: ortWasm,
-    session,
+    ort: wasmRes.ort,
+    session: wasmRes.session,
     backend: "wasm",
     adapterName: null,
+    webgpuFailed: true,
     fellBackToWasm: true,
-    backendNotice: fallbackNotice,
+    backendNotice: wasmNotice,
+    errorDetail: existingErrorDetail,
   };
 }
 
@@ -965,10 +1055,16 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
   const strideSamples = outerChunkSamples - overlapSamples;
   let activeBackend: ComputeBackend = evt.data.backend;
   let adapterName: string | null = evt.data.adapterName ?? null;
+  let webgpuFailed: boolean = Boolean(evt.data.webgpuFailed);
   let fellBackToWasm: boolean = Boolean(evt.data.fellBackToWasm);
-  let backendNotice: string | undefined = fellBackToWasm
-    ? "Tu PC no tiene WebGPU, usando Modo Compatible"
-    : undefined;
+  let backendNotice: string | null =
+    evt.data.backendNotice ??
+    (fellBackToWasm
+      ? webgpuFailed
+        ? "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)"
+        : "Tu PC no tiene WebGPU, usando Modo Compatible"
+      : null);
+  let errorDetail: string | null = evt.data.errorDetail ?? null;
 
   let currentStemIdx = Math.max(0, startStemIdx);
   let currentChunkIdx = Math.max(0, startChunkIdx);
@@ -1022,7 +1118,10 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         refStd,
         backend: activeBackend,
         adapterName,
+        webgpuFailed,
         fellBackToWasm,
+        backendNotice,
+        errorDetail,
         stemIdx: currentStemIdx,
         chunkIdx: 0,
         chunkDurationSec,
@@ -1040,7 +1139,10 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         type: "done",
         backend: activeBackend,
         adapterName,
+        webgpuFailed,
         fellBackToWasm,
+        backendNotice,
+        errorDetail,
         maxPercent: 97,
         silenceChunks,
       });
@@ -1061,8 +1163,12 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       chunkMono
     );
 
-    // Initialize WebGPU whenever requestAdapter() != null, else WASM CPU
+    // Initialize WebGPU (`graphOptimizationLevel: 'basic'`) or immediate 1-shot fallback to WASM
     const initRes = await createAdaptiveSession(
+      activeBackend,
+      webgpuFailed,
+      backendNotice,
+      errorDetail,
       ortWasmPath,
       baseUrl,
       maxPercent,
@@ -1072,11 +1178,43 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     const session = initRes.session;
     activeBackend = initRes.backend;
     adapterName = initRes.adapterName;
+    webgpuFailed = initRes.webgpuFailed;
     fellBackToWasm = initRes.fellBackToWasm;
     backendNotice = initRes.backendNotice;
+    errorDetail = initRes.errorDetail;
 
     if (fellBackToWasm && chunkDurationSec > 8) {
       chunkDurationSec = 8;
+    }
+
+    // Persist immediately if WebGPU fell back to WASM so no future resume ever retries WebGPU!
+    if (webgpuFailed) {
+      await saveCheckpointToDisk({
+        filename,
+        processSampleRate,
+        exportSampleRate,
+        totalSamples22k,
+        outerChunkSamples,
+        overlapSamples,
+        numChunks,
+        refMean,
+        refStd,
+        backend: activeBackend,
+        adapterName,
+        webgpuFailed,
+        fellBackToWasm,
+        backendNotice,
+        errorDetail,
+        stemIdx: currentStemIdx,
+        chunkIdx: currentChunkIdx,
+        chunkDurationSec,
+        chunkMono,
+        intentosChunkActual,
+        ultimoChunkFallido,
+        silenceChunks,
+        maxPercent,
+        updatedAt: Date.now(),
+      });
     }
 
     const totalSec = totalSamples22k / processSampleRate;
@@ -1109,7 +1247,10 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           refStd,
           backend: activeBackend,
           adapterName,
+          webgpuFailed,
           fellBackToWasm,
+          backendNotice,
+          errorDetail,
           stemIdx: nextStemIdx,
           chunkIdx: 0,
           chunkDurationSec,
@@ -1149,7 +1290,10 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
             refStd,
             backend: activeBackend,
             adapterName,
+            webgpuFailed,
             fellBackToWasm,
+            backendNotice,
+            errorDetail,
             stemIdx,
             chunkIdx: c + 1,
             chunkDurationSec,
@@ -1221,6 +1365,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           backend: activeBackend,
           adapterName,
           backendNotice,
+          errorDetail,
           etaSeconds: eta,
           downloadingModel: false,
           paused: false,
@@ -1268,7 +1413,10 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           refStd,
           backend: activeBackend,
           adapterName,
+          webgpuFailed,
           fellBackToWasm,
+          backendNotice,
+          errorDetail,
           stemIdx,
           chunkIdx: c + 1,
           chunkDurationSec,
@@ -1306,6 +1454,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
           backend: activeBackend,
           adapterName,
           backendNotice,
+          errorDetail,
           etaSeconds: postEta,
           downloadingModel: false,
           paused: false,
@@ -1340,7 +1489,10 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         refStd,
         backend: activeBackend,
         adapterName,
+        webgpuFailed,
         fellBackToWasm,
+        backendNotice,
+        errorDetail,
         stemIdx: nextStemIdx,
         chunkIdx: 0,
         chunkDurationSec,
@@ -1390,7 +1542,12 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     // Real memory cleanup before any retry (1000ms -> dispose -> release -> gc -> 500ms)
     await forceRealMemoryCleanup();
 
-    // Keep activeBackend (do NOT silently drop WebGPU -> CPU when adapter != null!)
+    let nextBackend: ComputeBackend = activeBackend;
+    let nextAdapterName: string | null = adapterName;
+    let nextWebgpuFailed = webgpuFailed;
+    let nextFellBack = fellBackToWasm;
+    let nextNotice: string | null = backendNotice;
+    let nextErrorDetail: string | null = errMsg;
     let nextDurationSec: ChunkDurationSec = chunkDurationSec;
     let nextMono = chunkMono;
     let nextStemIdx = currentStemIdx;
@@ -1399,14 +1556,34 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     let nextUltimo: string | null = ultimoChunkFallido;
     let filledSilence = false;
 
-    if (intentosChunkActual === 1) {
+    const isWebGpuIncompat =
+      activeBackend === "webgpu" &&
+      /ConstantOfShape|TransformerMemcpy|IsNodeCompatibleWithProvider|Can't create session/i.test(
+        errMsg
+      );
+
+    // Max 1 retry on WebGPU (or immediate switch on ConstantOfShape) -> switch permanently to WASM!
+    if (isWebGpuIncompat || (activeBackend === "webgpu" && intentosChunkActual >= 2)) {
+      nextBackend = "wasm";
+      nextAdapterName = null;
+      nextWebgpuFailed = true;
+      nextFellBack = true;
+      nextNotice =
+        "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)";
+      nextDurationSec = Math.min(8, chunkDurationSec) as ChunkDurationSec;
+      nextIntentos = 0;
+      nextUltimo = null;
+      console.error(
+        `FALLÓ chunk ${globalChunkNum} en WebGPU (${errMsg}) -> cambiando a WASM estable sin loop`
+      );
+    } else if (intentosChunkActual === 1) {
       console.error(
         `FALLÓ chunk ${globalChunkNum}, intento 1, error: ${errMsg}, esperando 3s y liberando memoria`
       );
     } else if (intentosChunkActual === 2) {
       nextDurationSec = halveChunkDuration(chunkDurationSec);
       console.error(
-        `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDurationSec}s (${activeBackend})`
+        `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDurationSec}s (${nextBackend})`
       );
     } else if (intentosChunkActual === 3) {
       nextDurationSec = halveChunkDuration(chunkDurationSec);
@@ -1445,7 +1622,7 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
       nextIntentos = 0;
       nextUltimo = null;
       nextMono = false;
-      nextDurationSec = activeBackend === "webgpu" ? 10 : 5;
+      nextDurationSec = nextBackend === "webgpu" ? 10 : 5;
 
       if (stemSpec && nextChunkIdx >= numChunks) {
         try {
@@ -1482,9 +1659,12 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
         numChunks,
         refMean,
         refStd,
-        backend: activeBackend,
-        adapterName,
-        fellBackToWasm,
+        backend: nextBackend,
+        adapterName: nextAdapterName,
+        webgpuFailed: nextWebgpuFailed,
+        fellBackToWasm: nextFellBack,
+        backendNotice: nextNotice,
+        errorDetail: nextErrorDetail,
         stemIdx: nextStemIdx,
         chunkIdx: nextChunkIdx,
         chunkDurationSec: nextDurationSec,
@@ -1502,9 +1682,12 @@ self.onmessage = async (evt: MessageEvent<SeparateWorkerMsg>) => {
     self.postMessage({
       type: "paused_recover",
       handledByWorker: true,
-      backend: activeBackend,
-      adapterName,
-      fellBackToWasm,
+      backend: nextBackend,
+      adapterName: nextAdapterName,
+      webgpuFailed: nextWebgpuFailed,
+      fellBackToWasm: nextFellBack,
+      backendNotice: nextNotice,
+      errorDetail: nextErrorDetail,
       stemIdx: nextStemIdx,
       chunkIdx: nextChunkIdx,
       chunkDurationSec: nextDurationSec,

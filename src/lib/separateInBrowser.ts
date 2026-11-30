@@ -161,7 +161,8 @@ export interface SeparationProgressEvent {
   chunkDetail?: string;
   backend?: ComputeBackend;
   adapterName?: string | null;
-  backendNotice?: string;
+  backendNotice?: string | null;
+  errorDetail?: string | null;
   etaSeconds: number | null;
   downloadingModel: boolean;
   paused?: boolean;
@@ -310,7 +311,10 @@ type WorkerAttemptOutcome =
       handledByWorker: boolean;
       backend?: ComputeBackend;
       adapterName?: string | null;
+      webgpuFailed?: boolean;
       fellBackToWasm?: boolean;
+      backendNotice?: string | null;
+      errorDetail?: string | null;
       stemIdx?: number;
       chunkIdx?: number;
       chunkDurationSec?: ChunkDurationSec;
@@ -473,7 +477,10 @@ export async function separateInBrowser(
       refStd,
       backend: initialBackend,
       adapterName: initialAdapterName,
+      webgpuFailed: initialFellBack,
       fellBackToWasm: initialFellBack,
+      backendNotice: initialNotice ?? null,
+      errorDetail: null,
       stemIdx: 0,
       chunkIdx: 0,
       chunkDurationSec: initialChunkSec,
@@ -559,6 +566,7 @@ export async function separateInBrowser(
               backend: data.backend ?? finalBackend,
               adapterName: data.adapterName ?? finalAdapterName,
               backendNotice: data.backendNotice,
+              errorDetail: data.errorDetail,
               etaSeconds: data.etaSeconds,
               downloadingModel: Boolean(data.downloadingModel),
               paused: Boolean(data.paused),
@@ -580,7 +588,10 @@ export async function separateInBrowser(
                 handledByWorker: Boolean(data.handledByWorker),
                 backend: data.backend,
                 adapterName: data.adapterName,
+                webgpuFailed: data.webgpuFailed,
                 fellBackToWasm: data.fellBackToWasm,
+                backendNotice: data.backendNotice,
+                errorDetail: data.errorDetail,
                 stemIdx: data.stemIdx,
                 chunkIdx: data.chunkIdx,
                 chunkDurationSec: data.chunkDurationSec,
@@ -631,7 +642,10 @@ export async function separateInBrowser(
           refStd: cp.refStd,
           backend: cp.backend,
           adapterName: cp.adapterName,
+          webgpuFailed: cp.webgpuFailed,
           fellBackToWasm: cp.fellBackToWasm,
+          backendNotice: cp.backendNotice,
+          errorDetail: cp.errorDetail,
           startStemIdx: cp.stemIdx,
           startChunkIdx: cp.chunkIdx,
           chunkDurationSec: cp.chunkDurationSec,
@@ -674,20 +688,40 @@ export async function separateInBrowser(
             ? activeCp.intentosChunkActual + 1
             : 1;
         let nextUltimo: string | null = chunkKey;
+        let nextBackend: ComputeBackend = activeCp.backend;
+        let nextAdapterName: string | null = activeCp.adapterName;
+        let nextWebgpuFailed = activeCp.webgpuFailed;
+        let nextFellBack = activeCp.fellBackToWasm;
+        let nextNotice: string | null = activeCp.backendNotice;
+        let nextErrorDetail: string | null = errMsg;
         let nextDuration: ChunkDurationSec = activeCp.chunkDurationSec;
         let nextMono = activeCp.chunkMono;
         let nextChunkIdx = activeCp.chunkIdx;
         let nextSilence = activeCp.silenceChunks;
         let nextMaxPct = Math.max(monotonicPercent, activeCp.maxPercent);
 
-        if (nextIntentos === 1) {
+        // Max 1 retry with WebGPU -> immediately switch permanently to WASM!
+        if (activeCp.backend === "webgpu" && nextIntentos >= 2) {
+          nextBackend = "wasm";
+          nextAdapterName = null;
+          nextWebgpuFailed = true;
+          nextFellBack = true;
+          nextNotice =
+            "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)";
+          nextDuration = Math.min(8, activeCp.chunkDurationSec) as ChunkDurationSec;
+          nextIntentos = 0;
+          nextUltimo = null;
+          console.error(
+            `FALLÓ chunk ${globalChunkNum} en WebGPU (${errMsg}) -> cambiando a WASM estable sin loop`
+          );
+        } else if (nextIntentos === 1) {
           console.error(
             `FALLÓ chunk ${globalChunkNum}, intento 1, error: ${errMsg}, esperando 3s y liberando memoria`
           );
         } else if (nextIntentos === 2) {
           nextDuration = halveChunkDuration(activeCp.chunkDurationSec);
           console.error(
-            `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDuration}s (${activeCp.backend})`
+            `FALLÓ chunk ${globalChunkNum}, intento 2, error: ${errMsg}, bajando a ${nextDuration}s (${nextBackend})`
           );
         } else if (nextIntentos === 3) {
           nextDuration = halveChunkDuration(activeCp.chunkDurationSec);
@@ -727,7 +761,7 @@ export async function separateInBrowser(
           nextIntentos = 0;
           nextUltimo = null;
           nextMono = false;
-          nextDuration = activeCp.backend === "webgpu" ? 10 : 5;
+          nextDuration = nextBackend === "webgpu" ? 10 : 5;
           nextMaxPct = mapUnitsToPercent(
             activeCp.stemIdx * numChunks + nextChunkIdx
           );
@@ -735,6 +769,12 @@ export async function separateInBrowser(
 
         activeCp = {
           ...activeCp,
+          backend: nextBackend,
+          adapterName: nextAdapterName,
+          webgpuFailed: nextWebgpuFailed,
+          fellBackToWasm: nextFellBack,
+          backendNotice: nextNotice,
+          errorDetail: nextErrorDetail,
           chunkIdx: nextChunkIdx,
           chunkDurationSec: nextDuration,
           chunkMono: nextMono,
@@ -753,10 +793,22 @@ export async function separateInBrowser(
             outcome.adapterName !== undefined
               ? outcome.adapterName
               : activeCp.adapterName,
+          webgpuFailed:
+            outcome.webgpuFailed !== undefined
+              ? outcome.webgpuFailed
+              : activeCp.webgpuFailed,
           fellBackToWasm:
             outcome.fellBackToWasm !== undefined
               ? outcome.fellBackToWasm
               : activeCp.fellBackToWasm,
+          backendNotice:
+            outcome.backendNotice !== undefined
+              ? outcome.backendNotice
+              : activeCp.backendNotice,
+          errorDetail:
+            outcome.errorDetail !== undefined
+              ? outcome.errorDetail
+              : outcome.errorMessage ?? activeCp.errorDetail,
           stemIdx: outcome.stemIdx ?? activeCp.stemIdx,
           chunkIdx: outcome.chunkIdx ?? activeCp.chunkIdx,
           chunkDurationSec:
@@ -781,9 +833,12 @@ export async function separateInBrowser(
       finalBackend = activeCp.backend;
       finalAdapterName = activeCp.adapterName;
       monotonicPercent = Math.max(monotonicPercent, activeCp.maxPercent);
-      const activeNotice = activeCp.fellBackToWasm
-        ? "Tu PC no tiene WebGPU, usando Modo Compatible"
-        : undefined;
+      const activeNotice =
+        activeCp.backendNotice ??
+        (activeCp.fellBackToWasm
+          ? "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)"
+          : null);
+      const activeErrorDetail = activeCp.errorDetail ?? outcome.errorMessage ?? null;
 
       const nextGlobalChunk = Math.min(
         totalUnits,
@@ -799,6 +854,28 @@ export async function separateInBrowser(
         activeCp.chunkMono
       );
 
+      // If we just switched from WebGPU to WASM, jump immediately into WASM without 3s loop delay
+      const justSwitchedToWasm = !cp.webgpuFailed && activeCp.webgpuFailed;
+      if (justSwitchedToWasm) {
+        emitProgress({
+          phase: "separating",
+          percent: monotonicPercent,
+          message:
+            activeNotice ??
+            "WebGPU no soporta este modelo, usando WASM estable (más lento pero funciona)",
+          chunkDetail: nextChunkDetail,
+          backend: activeCp.backend,
+          adapterName: activeCp.adapterName,
+          backendNotice: activeNotice,
+          errorDetail: activeErrorDetail,
+          etaSeconds: null,
+          downloadingModel: false,
+          paused: false,
+        });
+        await sleep(300);
+        continue;
+      }
+
       if (
         outcome.filledSilence ||
         (!outcome.handledByWorker && activeCp.intentosChunkActual === 0)
@@ -812,6 +889,7 @@ export async function separateInBrowser(
           backend: activeCp.backend,
           adapterName: activeCp.adapterName,
           backendNotice: activeNotice,
+          errorDetail: activeErrorDetail,
           etaSeconds: null,
           downloadingModel: false,
           paused: false,
@@ -842,6 +920,7 @@ export async function separateInBrowser(
           backend: activeCp.backend,
           adapterName: activeCp.adapterName,
           backendNotice: activeNotice,
+          errorDetail: activeErrorDetail,
           etaSeconds: null,
           downloadingModel: false,
           paused: true,

@@ -128,7 +128,7 @@ export function SeparationPanel({
         </div>
       )}
 
-      {/* Always-visible Engine & Auto-Resume Banner */}
+      {/* Always-visible Engine, Fallback Notice & Real Error Banner */}
       <div
         className={`mt-4 flex items-start gap-2.5 rounded-xl border px-4 py-3 text-xs leading-relaxed ${
           isPaused
@@ -141,23 +141,33 @@ export function SeparationPanel({
         ) : (
           <Layers className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
         )}
-        <span>
-          {isPaused ? (
-            <strong>{progress.message}</strong>
-          ) : isGpu ? (
-            <>
-              <strong>WebGPU (FP16) • Calidad Media:</strong> procesando las 5 pistas de a
-              una por vez en 22050Hz (con upsample final a 44100Hz). Si se pausa, continúa
-              solo. No cierres esta pestaña.
-            </>
-          ) : (
-            <>
-              <strong>Modo Compatible (CPU) - Más lento:</strong> procesando las 5 pistas de
-              a una por vez en 22050Hz (con upsample final a 44100Hz). Si se pausa, continúa
-              solo. No cierres esta pestaña.
-            </>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div>
+            {isPaused ? (
+              <strong>{progress.message}</strong>
+            ) : isGpu ? (
+              <>
+                <strong>WebGPU (FP16) • Calidad Media:</strong> procesando las 5 pistas de a
+                una por vez en 22050Hz (con upsample final a 44100Hz). Si se pausa, continúa
+                solo. No cierres esta pestaña.
+              </>
+            ) : (
+              <>
+                <strong>
+                  {progress.backendNotice ??
+                    "Modo Compatible (CPU) - Más lento"}
+                </strong>
+                {" — "}procesando las 5 pistas de a una por vez en Calidad Media (22050Hz →
+                WAV 44100Hz). No cierres esta pestaña.
+              </>
+            )}
+          </div>
+          {progress.errorDetail && (
+            <div className="break-words rounded-md bg-black/15 px-2.5 py-1.5 font-mono text-[11px] text-foreground/90 dark:bg-black/35">
+              Error real de sesión: {progress.errorDetail}
+            </div>
           )}
-        </span>
+        </div>
       </div>
 
       {/* Two-phase indicator pills */}
