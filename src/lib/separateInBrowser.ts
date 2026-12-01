@@ -19,8 +19,9 @@ import type { StereoAudio } from "@/lib/pitch-stretch";
 import { analyzeBeatsAndTempoInBrowser } from "@/lib/browser-metronome";
 import { decodeWavStereoBlob } from "@/lib/wav-codec";
 import {
-  MODEL_APPROX_MB,
-  isAnyModelCachedInBrowser,
+  MODEL_PROFILES,
+  type ModelProfile,
+  isModelProfileCachedInBrowser,
 } from "@/lib/model-cache";
 import { acquireScreenWakeLock } from "@/lib/wake-lock";
 
@@ -38,6 +39,9 @@ interface GPUAdapterInfoLike {
 
 interface GPUAdapterLike {
   info?: GPUAdapterInfoLike;
+  features?: {
+    has: (feature: string) => boolean;
+  };
   requestAdapterInfo?: () => Promise<GPUAdapterInfoLike>;
 }
 
@@ -45,6 +49,13 @@ interface NavigatorGpuLike {
   gpu?: {
     requestAdapter: () => Promise<GPUAdapterLike | null>;
   };
+}
+
+function formatGpuDeviceLabel(adapterName: string | null): string {
+  if (adapterName && adapterName !== "GPU WebGPU") {
+    return `GPU WebGPU (${adapterName}) + CPU`;
+  }
+  return "GPU WebGPU + CPU";
 }
 
 async function readAdapterName(adapter: GPUAdapterLike): Promise<string> {
@@ -71,6 +82,7 @@ async function readAdapterName(adapter: GPUAdapterLike): Promise<string> {
 async function detectWebGpuAdapter(): Promise<{
   available: boolean;
   adapterName: string | null;
+  shaderF16: boolean;
 }> {
   if (typeof navigator !== "undefined") {
     const nav = navigator as unknown as NavigatorGpuLike;
@@ -79,24 +91,27 @@ async function detectWebGpuAdapter(): Promise<{
         const adapter = await nav.gpu.requestAdapter();
         if (adapter) {
           const adapterName = await readAdapterName(adapter);
-          return { available: true, adapterName };
+          const shaderF16 = Boolean(adapter.features?.has?.("shader-f16"));
+          return { available: true, adapterName, shaderF16 };
         }
       } catch {
         // ignore
       }
     }
   }
-  return { available: false, adapterName: null };
+  return { available: false, adapterName: null, shaderF16: false };
 }
 
 export interface BrowserCapabilities {
   wasmSupported: boolean;
   webgpuSupported: boolean;
+  shaderF16Supported: boolean;
   adapterName: string | null;
   multithreadingSupported: boolean;
   isMobile: boolean;
   cpuCores: number;
   activeCpuThreads: number;
+  expectedModelProfile: ModelProfile;
   modelCached: boolean;
   approxModelMb: number;
   deviceInfo: DeviceInfo;
@@ -108,6 +123,8 @@ export interface SeparationProgressEvent {
   message: string;
   detail?: string;
   backend?: ComputeBackend;
+  modelProfile?: ModelProfile;
+  modelApproxMb?: number;
   adapterName?: string | null;
   cpuThreads?: number;
   etaSeconds: number | null;
@@ -143,14 +160,19 @@ export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
   const activeCpuThreads = multithreadingSupported
     ? Math.min(4, Math.max(2, cpuCores - 1))
     : 1;
-  const modelCached = await isAnyModelCachedInBrowser();
+
+  const expectedModelProfile: ModelProfile = gpu.available
+    ? gpu.shaderF16
+      ? "webgpu-fp16"
+      : "webgpu-fp32"
+    : "wasm";
+  const modelSpec = MODEL_PROFILES[expectedModelProfile];
+  const modelCached = await isModelProfileCachedInBrowser(expectedModelProfile);
 
   const deviceInfo: DeviceInfo = gpu.available
     ? {
         device: "webgpu",
-        label: gpu.adapterName
-          ? `GPU WebGPU (${gpu.adapterName}) + CPU`
-          : "GPU WebGPU + CPU",
+        label: formatGpuDeviceLabel(gpu.adapterName),
         is_gpu: true,
       }
     : {
@@ -162,13 +184,15 @@ export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
   return {
     wasmSupported,
     webgpuSupported: gpu.available,
+    shaderF16Supported: gpu.shaderF16,
     adapterName: gpu.adapterName,
     multithreadingSupported,
     isMobile,
     cpuCores,
     activeCpuThreads,
+    expectedModelProfile,
     modelCached,
-    approxModelMb: MODEL_APPROX_MB,
+    approxModelMb: modelSpec.approxMb,
     deviceInfo,
   };
 }
@@ -334,6 +358,8 @@ export async function separateInBrowser(
             message: data.message,
             detail: data.detail,
             backend: data.backend,
+            modelProfile: data.modelProfile,
+            modelApproxMb: data.modelApproxMb,
             adapterName: data.adapterName,
             cpuThreads: data.cpuThreads,
             etaSeconds: data.etaSeconds,
@@ -440,9 +466,7 @@ export async function separateInBrowser(
         workerResult.backend === "webgpu"
           ? {
               device: "webgpu",
-              label: workerResult.adapterName
-                ? `GPU WebGPU (${workerResult.adapterName}) + CPU`
-                : "GPU WebGPU + CPU",
+              label: formatGpuDeviceLabel(workerResult.adapterName),
               is_gpu: true,
               elapsed_seconds: totalElapsed,
             }

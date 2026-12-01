@@ -1,13 +1,16 @@
 /**
  * Browser-side IndexedDB cache for WebGPU-verified 6-stem HTDemucs ONNX models
- * from `aruiki/stemstudio-htdemucs-onnx` (MIT license, CORS `*`):
+ * (all MIT license, CORS `*`, exact I/O `mix [1,2,343980] -> stems [1,6,2,343980]`):
  *
- * - WebGPU model (`htdemucs_6s.opt.fp16.istft.s2s.onnx.gzbin`, 108.6 MB):
- *     Pre-optimized BEFORE FP16 + inverse-STFT statically folded -> ZERO `ConstantOfShape`
- *     WebGPU crash, ZERO NaN overflow, ~1.4s WebGPU session build!
- * - CPU WASM model (`htdemucs_6s.opt.fp16w.onnx.gzbin`, 108.8 MB):
- *     Unoptimized FP16-weights graph -> 2.7x lower WASM heap (~1.2 GB vs 3.2 GB) for
- *     fast multithreaded CPU WASM execution!
+ * - `webgpu-fp16` (`aruiki/stemstudio-htdemucs-onnx/htdemucs_6s.opt.fp16.istft.s2s.onnx.gzbin`, 109 MB):
+ *     Pre-optimized BEFORE FP16 + inverse-STFT statically folded -> ultra-fast on WebGPU
+ *     adapters that support the `shader-f16` feature (RTX/GTX 16+, AMD RDNA2+, Apple Silicon, Intel Xe).
+ * - `webgpu-fp32` (`kramp/htdemucs-6s-webgpu-onnx/htdemucs_6s.onnx`, 272 MB):
+ *     Pure FP32 with `ConstantOfShape` constant-folded offline (`ORT_ENABLE_BASIC`) -> runs
+ *     natively on WebGPU adapters WITHOUT `shader-f16` (e.g., AMD GCN-4 / RX 400-500, GTX 10-series,
+ *     older Intel GPUs) with zero `requires f16` shader errors!
+ * - `wasm` (`aruiki/stemstudio-htdemucs-onnx/htdemucs_6s.opt.fp16w.onnx.gzbin`, 109 MB):
+ *     Low-heap graph (~1.2 GB vs 3.2 GB) for fast multithreaded CPU WASM SIMD execution.
  *
  * Detects gzip strictly by magic bytes (`0x1f 0x8b`) and inflates natively via
  * `DecompressionStream('gzip')`. Cached in IndexedDB so all subsequent runs work 100% offline.
@@ -15,15 +18,49 @@
 
 export const LOCAL_MODEL_URL = "./models/demucs.onnx";
 
-export const WEBGPU_MODEL_URL =
-  "https://huggingface.co/aruiki/stemstudio-htdemucs-onnx/resolve/main/htdemucs_6s.opt.fp16.istft.s2s.onnx.gzbin";
-export const WEBGPU_MODEL_CACHE_KEY = "htdemucs_6s_webgpu_fp16_istft_v1";
+export type ModelProfile = "webgpu-fp16" | "webgpu-fp32" | "wasm";
 
-export const WASM_MODEL_URL =
-  "https://huggingface.co/aruiki/stemstudio-htdemucs-onnx/resolve/main/htdemucs_6s.opt.fp16w.onnx.gzbin";
-export const WASM_MODEL_CACHE_KEY = "htdemucs_6s_wasm_fp16w_v1";
+export interface ModelProfileSpec {
+  id: ModelProfile;
+  url: string;
+  cacheKey: string;
+  approxMb: number;
+  label: string;
+  shortLabel: string;
+}
 
-export const MODEL_APPROX_MB = 109;
+export const MODEL_PROFILES: Record<ModelProfile, ModelProfileSpec> = {
+  "webgpu-fp16": {
+    id: "webgpu-fp16",
+    url: "https://huggingface.co/aruiki/stemstudio-htdemucs-onnx/resolve/main/htdemucs_6s.opt.fp16.istft.s2s.onnx.gzbin",
+    cacheKey: "htdemucs_6s_webgpu_fp16_istft_v1",
+    approxMb: 109,
+    label: "Demucs 6s WebGPU FP16",
+    shortLabel: "WebGPU FP16",
+  },
+  "webgpu-fp32": {
+    id: "webgpu-fp32",
+    url: "https://huggingface.co/kramp/htdemucs-6s-webgpu-onnx/resolve/main/htdemucs_6s.onnx",
+    cacheKey: "htdemucs_6s_webgpu_fp32_v1",
+    approxMb: 272,
+    label: "Demucs 6s WebGPU FP32",
+    shortLabel: "WebGPU FP32",
+  },
+  wasm: {
+    id: "wasm",
+    url: "https://huggingface.co/aruiki/stemstudio-htdemucs-onnx/resolve/main/htdemucs_6s.opt.fp16w.onnx.gzbin",
+    cacheKey: "htdemucs_6s_wasm_fp16w_v1",
+    approxMb: 109,
+    label: "Demucs 6s CPU WASM",
+    shortLabel: "CPU WASM",
+  },
+};
+
+export const WEBGPU_MODEL_URL = MODEL_PROFILES["webgpu-fp16"].url;
+export const WEBGPU_MODEL_CACHE_KEY = MODEL_PROFILES["webgpu-fp16"].cacheKey;
+export const WASM_MODEL_URL = MODEL_PROFILES.wasm.url;
+export const WASM_MODEL_CACHE_KEY = MODEL_PROFILES.wasm.cacheKey;
+export const MODEL_APPROX_MB = MODEL_PROFILES["webgpu-fp16"].approxMb;
 
 const DB_NAME = "stemnauta-ai-models";
 const DB_VERSION = 1;
@@ -47,6 +84,30 @@ function openModelDb(): Promise<IDBDatabase> {
   });
 }
 
+export async function isModelProfileCachedInBrowser(
+  profile: ModelProfile
+): Promise<boolean> {
+  try {
+    const db = await openModelDb();
+    return await new Promise<boolean>((resolve) => {
+      const tx = db.transaction(STORE_NAME, "readonly");
+      const store = tx.objectStore(STORE_NAME);
+      const req = store.getAllKeys();
+      req.onsuccess = () => {
+        db.close();
+        const keys = (req.result || []) as string[];
+        resolve(keys.includes(MODEL_PROFILES[profile].cacheKey));
+      };
+      req.onerror = () => {
+        db.close();
+        resolve(false);
+      };
+    });
+  } catch {
+    return false;
+  }
+}
+
 export async function isAnyModelCachedInBrowser(): Promise<boolean> {
   try {
     const db = await openModelDb();
@@ -58,8 +119,7 @@ export async function isAnyModelCachedInBrowser(): Promise<boolean> {
         db.close();
         const keys = (req.result || []) as string[];
         resolve(
-          keys.includes(WEBGPU_MODEL_CACHE_KEY) ||
-            keys.includes(WASM_MODEL_CACHE_KEY)
+          Object.values(MODEL_PROFILES).some((p) => keys.includes(p.cacheKey))
         );
       };
       req.onerror = () => {

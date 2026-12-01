@@ -1,20 +1,19 @@
 /**
  * Hybrid GPU (WebGPU) + CPU (Multithreaded WASM SIMD + Worker) Demucs Engine.
  *
- * Uses `aruiki/stemstudio-htdemucs-onnx` (MIT) 6-stem FP16 ONNX graphs built
- * specifically for `onnxruntime-web`:
- * - GPU (WebGPU): `htdemucs_6s.opt.fp16.istft.s2s.onnx.gzbin` (108.6 MB)
- *     Pre-optimized BEFORE FP16 + inverse-STFT statically folded -> ZERO
- *     `ConstantOfShape` crash, ZERO `NaN`, ~1.4s session build, ~30-60s for 4 min song!
- * - CPU (WASM Multithreaded fallback): `htdemucs_6s.opt.fp16w.onnx.gzbin` (108.8 MB)
- *     Low-heap WASM graph running across multiple CPU cores via `SharedArrayBuffer`!
+ * Automatically selects the exact WebGPU-verified 6-stem HTDemucs ONNX model for
+ * the client's real GPU hardware capabilities:
+ * - GPU WebGPU WITH `shader-f16`: `aruiki/stemstudio-htdemucs-onnx` (`htdemucs_6s.opt.fp16.istft.s2s.onnx.gzbin`, 109 MB)
+ * - GPU WebGPU WITHOUT `shader-f16` (e.g. AMD GCN-4 / Polaris, GTX 10-series, older iGPUs):
+ *   `kramp/htdemucs-6s-webgpu-onnx` (`htdemucs_6s.onnx`, 272 MB pure FP32, `ConstantOfShape` folded offline)
+ *   -> runs 100% on GPU WebGPU with ZERO `requires f16` shader errors!
+ * - CPU Multithreaded WASM SIMD fallback: `aruiki/stemstudio-htdemucs-onnx` (`htdemucs_6s.opt.fp16w.onnx.gzbin`, 109 MB)
  *
  * Single-pass 5 fixed stems (`Voz, Batería, Bajo, Guitarra, Otros [other+piano]`):
- * - Extracts all 5 stems from ONE neural forward pass per 7.8s segment (5x faster!).
+ * - Extracts all 5 stems from ONE neural forward pass per 7.8s segment.
  * - CPU handles normalization, overlap-add crossfade (1.0s) & streaming 16-bit Stereo
- *   WAV encoding (zero full-song Float32Arrays kept in worker RAM!).
- * - GPU (WebGPU) handles 100% of the neural inference (with automatic 1-shot fallback
- *   to CPU Multithreaded WASM if WebGPU is absent or fails).
+ *   WAV encoding (zero full-song Float32Arrays kept in worker RAM).
+ * - GPU (WebGPU) handles 100% of the neural inference.
  */
 
 /// <reference lib="webworker" />
@@ -22,11 +21,8 @@
 import type * as OrtTypes from "onnxruntime-web/wasm";
 import {
   LOCAL_MODEL_URL,
-  MODEL_APPROX_MB,
-  WASM_MODEL_CACHE_KEY,
-  WASM_MODEL_URL,
-  WEBGPU_MODEL_CACHE_KEY,
-  WEBGPU_MODEL_URL,
+  MODEL_PROFILES,
+  type ModelProfile,
   inflateModelIfGzipped,
   loadCachedModelBuffer,
   saveCachedModelBuffer,
@@ -46,6 +42,18 @@ const ORT_CDN_BASE =
 const ORT_JSPI_CDN_MJS = `${ORT_CDN_BASE}ort.jspi.min.mjs`;
 const ORT_WEBGPU_CDN_MJS = `${ORT_CDN_BASE}ort.webgpu.min.mjs`;
 const ORT_WASM_CDN_MJS = `${ORT_CDN_BASE}ort.wasm.min.mjs`;
+
+/**
+ * In `kramp/htdemucs-6s-webgpu-onnx` (FP32), the 2048-tap `/real_istft/ConvTranspose`
+ * nodes dispatch 66,049 workgroups in a single D3D12 shader that triggers Windows' 2s
+ * TDR watchdog (`DXGI_ERROR_DEVICE_HUNG`) on AMD GCN-4 / RX 580 and older GPUs.
+ * Pinning ONLY those two iSTFT nodes to multithreaded CPU WASM splits the WebGPU
+ * command buffer and keeps 99% of the neural network running at full GPU speed!
+ */
+const WEBGPU_FP32_CPU_ISTFT_NODES = [
+  "/real_istft/ConvTranspose",
+  "/real_istft/ConvTranspose_1",
+];
 
 type ComputeBackend = "webgpu" | "wasm";
 type StemKey = "vocals" | "drums" | "bass" | "guitar" | "other";
@@ -76,6 +84,9 @@ interface GPUAdapterInfoLike {
 
 interface GPUAdapterLike {
   info?: GPUAdapterInfoLike;
+  features?: {
+    has: (feature: string) => boolean;
+  };
   requestAdapterInfo?: () => Promise<GPUAdapterInfoLike>;
 }
 
@@ -87,9 +98,19 @@ interface NavigatorGpuLike {
 
 type OrtModule = typeof OrtTypes;
 
+interface ActiveSessionInfo {
+  ort: OrtModule;
+  session: OrtTypes.InferenceSession;
+  backend: ComputeBackend;
+  modelProfile: ModelProfile;
+  adapterName: string | null;
+  cpuThreads: number;
+}
+
 let cachedOrt: OrtModule | null = null;
 let cachedSession: OrtTypes.InferenceSession | null = null;
 let cachedBackend: ComputeBackend | null = null;
+let cachedModelProfile: ModelProfile | null = null;
 let cachedAdapterName: string | null = null;
 let cachedThreads = 1;
 
@@ -98,6 +119,13 @@ function formatClock(seconds: number): string {
   const mins = Math.floor(safe / 60);
   const secs = safe % 60;
   return `${mins}:${secs.toString().padStart(2, "0")}`;
+}
+
+function formatGpuDisplay(adapterName: string | null): string {
+  if (adapterName && adapterName !== "GPU WebGPU") {
+    return `GPU WebGPU (${adapterName}) + CPU`;
+  }
+  return "GPU WebGPU + CPU";
 }
 
 async function readAdapterName(adapter: GPUAdapterLike): Promise<string> {
@@ -127,6 +155,8 @@ function postProgress(payload: {
   message: string;
   detail?: string;
   backend: ComputeBackend;
+  modelProfile?: ModelProfile;
+  modelApproxMb?: number;
   adapterName?: string | null;
   cpuThreads?: number;
   etaSeconds: number | null;
@@ -207,24 +237,25 @@ async function fetchWithProgress(
 }
 
 async function loadOrDownloadModelBytes(
-  targetBackend: ComputeBackend,
+  profile: ModelProfile,
   baseUrl: string,
   adapterName: string | null,
   cpuThreads: number
 ): Promise<Uint8Array> {
-  const cacheKey =
-    targetBackend === "webgpu" ? WEBGPU_MODEL_CACHE_KEY : WASM_MODEL_CACHE_KEY;
-  const cdnUrl =
-    targetBackend === "webgpu" ? WEBGPU_MODEL_URL : WASM_MODEL_URL;
+  const spec = MODEL_PROFILES[profile];
+  const targetBackend: ComputeBackend =
+    profile === "wasm" ? "wasm" : "webgpu";
 
   // 1) Try IndexedDB cache first (100% offline after first run!)
-  const cached = await loadCachedModelBuffer(cacheKey);
+  const cached = await loadCachedModelBuffer(spec.cacheKey);
   if (cached) {
     postProgress({
       phase: "initializing",
       percent: 12,
-      message: "Cargando modelo Demucs desde caché local (100% offline)...",
+      message: `Cargando ${spec.label} desde caché local (100% offline)...`,
       backend: targetBackend,
+      modelProfile: profile,
+      modelApproxMb: spec.approxMb,
       adapterName,
       cpuThreads,
       etaSeconds: 2,
@@ -241,13 +272,15 @@ async function loadOrDownloadModelBytes(
     const len = Number(head.headers.get("content-length") || 0);
     if (head.ok && !ct.includes("text/html") && (len === 0 || len > 20_000_000)) {
       const localBuf = await fetchWithProgress(localUrl, (loaded, total, eta) => {
-        const denom = total > 0 ? total : MODEL_APPROX_MB * 1024 * 1024;
+        const denom = total > 0 ? total : spec.approxMb * 1024 * 1024;
         const dlPct = Math.min(99, Math.max(1, Math.round((loaded / denom) * 100)));
         postProgress({
           phase: "downloading",
           percent: Math.round(2 + (dlPct / 100) * 16),
           message: `Descargando modelo Demucs local... ${dlPct}%`,
           backend: targetBackend,
+          modelProfile: profile,
+          modelApproxMb: spec.approxMb,
           adapterName,
           cpuThreads,
           etaSeconds: eta,
@@ -255,36 +288,40 @@ async function loadOrDownloadModelBytes(
         });
       });
       if (localBuf.byteLength > 20_000_000) {
-        await saveCachedModelBuffer(localBuf, cacheKey);
+        await saveCachedModelBuffer(localBuf, spec.cacheKey);
         return inflateModelIfGzipped(localBuf);
       }
     }
   } catch {
-    // No local self-hosted model — download verified WebGPU/WASM model once
+    // No local self-hosted model — download verified model once
   }
 
-  // 3) Download verified 6-stem FP16 model (~109 MB gzipped) ONCE and cache in IndexedDB
+  // 3) Download verified 6-stem model ONCE and cache in IndexedDB
   postProgress({
     phase: "downloading",
     percent: 2,
-    message: `Descargando modelo Demucs (${targetBackend === "webgpu" ? "WebGPU FP16" : "CPU WASM"})... 1%`,
+    message: `Descargando ${spec.label}... 1%`,
     backend: targetBackend,
+    modelProfile: profile,
+    modelApproxMb: spec.approxMb,
     adapterName,
     cpuThreads,
     etaSeconds: null,
     downloadingModel: true,
   });
 
-  const downloaded = await fetchWithProgress(cdnUrl, (loaded, total, eta) => {
-    const denom = total > 0 ? total : MODEL_APPROX_MB * 1024 * 1024;
+  const downloaded = await fetchWithProgress(spec.url, (loaded, total, eta) => {
+    const denom = total > 0 ? total : spec.approxMb * 1024 * 1024;
     const dlPct = Math.min(99, Math.max(1, Math.round((loaded / denom) * 100)));
     const mbDone = (loaded / (1024 * 1024)).toFixed(1);
     const mbTot = (denom / (1024 * 1024)).toFixed(0);
     postProgress({
       phase: "downloading",
       percent: Math.round(2 + (dlPct / 100) * 16),
-      message: `Descargando modelo Demucs... ${dlPct}% (${mbDone} / ${mbTot} MB)`,
+      message: `Descargando ${spec.label}... ${dlPct}% (${mbDone} / ${mbTot} MB)`,
       backend: targetBackend,
+      modelProfile: profile,
+      modelApproxMb: spec.approxMb,
       adapterName,
       cpuThreads,
       etaSeconds: eta,
@@ -292,12 +329,14 @@ async function loadOrDownloadModelBytes(
     });
   });
 
-  await saveCachedModelBuffer(downloaded, cacheKey);
+  await saveCachedModelBuffer(downloaded, spec.cacheKey);
   postProgress({
     phase: "initializing",
     percent: 18,
-    message: "Descomprimiendo modelo Demucs en tu equipo...",
+    message: `Preparando ${spec.label} en tu equipo...`,
     backend: targetBackend,
+    modelProfile: profile,
+    modelApproxMb: spec.approxMb,
     adapterName,
     cpuThreads,
     etaSeconds: 3,
@@ -306,7 +345,14 @@ async function loadOrDownloadModelBytes(
   return inflateModelIfGzipped(downloaded);
 }
 
-async function loadWebGpuOrt(): Promise<OrtModule> {
+function getOptimalCpuThreads(): number {
+  const canMultithread =
+    Boolean(self.crossOriginIsolated) && typeof SharedArrayBuffer !== "undefined";
+  const cores = navigator.hardwareConcurrency || 4;
+  return canMultithread ? Math.min(4, Math.max(2, cores - 1)) : 1;
+}
+
+async function loadWebGpuOrt(cpuThreads: number): Promise<OrtModule> {
   const hasJspi =
     typeof WebAssembly === "object" &&
     typeof (WebAssembly as unknown as { Suspending?: unknown }).Suspending ===
@@ -315,22 +361,87 @@ async function loadWebGpuOrt(): Promise<OrtModule> {
   const moduleUrl = hasJspi ? ORT_JSPI_CDN_MJS : ORT_WEBGPU_CDN_MJS;
   const ortGpu = (await import(/* @vite-ignore */ moduleUrl)) as unknown as OrtModule;
   ortGpu.env.wasm.wasmPaths = ORT_CDN_BASE;
-  ortGpu.env.wasm.numThreads = 1;
+  ortGpu.env.wasm.numThreads = cpuThreads;
   ortGpu.env.wasm.proxy = false;
   ortGpu.env.wasm.simd = true;
   (ortGpu.env.wasm as unknown as { initTimeout?: number }).initTimeout = 0;
   return ortGpu;
 }
 
+async function createWebGpuSessionForProfile(
+  profile: "webgpu-fp16" | "webgpu-fp32",
+  adapterName: string,
+  baseUrl: string
+): Promise<ActiveSessionInfo> {
+  const spec = MODEL_PROFILES[profile];
+  const cpuThreads = getOptimalCpuThreads();
+
+  let modelBytes: Uint8Array | null = await loadOrDownloadModelBytes(
+    profile,
+    baseUrl,
+    adapterName,
+    cpuThreads
+  );
+
+  postProgress({
+    phase: "initializing",
+    percent: 19,
+    message: `Compilando ${spec.label} en tu GPU (${adapterName})...`,
+    backend: "webgpu",
+    modelProfile: profile,
+    modelApproxMb: spec.approxMb,
+    adapterName,
+    cpuThreads,
+    etaSeconds: 3,
+    downloadingModel: false,
+  });
+
+  const ortGpu = await loadWebGpuOrt(profile === "webgpu-fp32" ? cpuThreads : 1);
+
+  // - webgpu-fp16: pre-optimized BEFORE FP16 (`graphOptimizationLevel: "disabled"` prevents FP16 NaN)
+  // - webgpu-fp32: pure FP32 with NHWC layout + full graph fusion + CPU-pinned iSTFT ConvTranspose
+  //   (eliminates D3D12 TDR `DXGI_ERROR_DEVICE_HUNG` on AMD GCN-4 / RX 580 & older GPUs!)
+  const sessionOptions: OrtTypes.InferenceSession.SessionOptions =
+    profile === "webgpu-fp32"
+      ? {
+          executionProviders: [
+            {
+              name: "webgpu",
+              preferredLayout: "NHWC",
+              forceCpuNodeNames: WEBGPU_FP32_CPU_ISTFT_NODES,
+            } as unknown as OrtTypes.InferenceSession.ExecutionProviderConfig,
+            "wasm",
+          ],
+          graphOptimizationLevel: "all",
+        }
+      : {
+          executionProviders: ["webgpu"],
+          graphOptimizationLevel: "disabled",
+        };
+
+  const session = await ortGpu.InferenceSession.create(modelBytes, sessionOptions);
+  modelBytes = null;
+
+  cachedOrt = ortGpu;
+  cachedSession = session;
+  cachedBackend = "webgpu";
+  cachedModelProfile = profile;
+  cachedAdapterName = adapterName;
+  cachedThreads = cpuThreads;
+
+  return {
+    ort: ortGpu,
+    session,
+    backend: "webgpu",
+    modelProfile: profile,
+    adapterName,
+    cpuThreads,
+  };
+}
+
 async function createWasmMultithreadSession(
   baseUrl: string
-): Promise<{
-  ort: OrtModule;
-  session: OrtTypes.InferenceSession;
-  backend: ComputeBackend;
-  adapterName: null;
-  cpuThreads: number;
-}> {
+): Promise<ActiveSessionInfo> {
   const canMultithread =
     Boolean(self.crossOriginIsolated) && typeof SharedArrayBuffer !== "undefined";
   const cores = navigator.hardwareConcurrency || 4;
@@ -348,6 +459,8 @@ async function createWasmMultithreadSession(
     percent: 19,
     message: `Preparando Demucs en CPU (${numThreads} ${numThreads === 1 ? "hilo" : "hilos"} WASM SIMD)...`,
     backend: "wasm",
+    modelProfile: "wasm",
+    modelApproxMb: MODEL_PROFILES.wasm.approxMb,
     adapterName: null,
     cpuThreads: numThreads,
     etaSeconds: 4,
@@ -378,6 +491,7 @@ async function createWasmMultithreadSession(
   cachedOrt = ortWasm;
   cachedSession = session;
   cachedBackend = "wasm";
+  cachedModelProfile = "wasm";
   cachedAdapterName = null;
   cachedThreads = numThreads;
 
@@ -385,6 +499,7 @@ async function createWasmMultithreadSession(
     ort: ortWasm,
     session,
     backend: "wasm",
+    modelProfile: "wasm",
     adapterName: null,
     cpuThreads: numThreads,
   };
@@ -393,19 +508,14 @@ async function createWasmMultithreadSession(
 async function getOrCreateHybridSession(
   preferredMode: "auto" | "cpu",
   baseUrl: string
-): Promise<{
-  ort: OrtModule;
-  session: OrtTypes.InferenceSession;
-  backend: ComputeBackend;
-  adapterName: string | null;
-  cpuThreads: number;
-}> {
-  if (cachedSession && cachedOrt && cachedBackend) {
+): Promise<ActiveSessionInfo> {
+  if (cachedSession && cachedOrt && cachedBackend && cachedModelProfile) {
     if (preferredMode === "auto" || cachedBackend === "wasm") {
       return {
         ort: cachedOrt,
         session: cachedSession,
         backend: cachedBackend,
+        modelProfile: cachedModelProfile,
         adapterName: cachedAdapterName,
         cpuThreads: cachedThreads,
       };
@@ -417,6 +527,7 @@ async function getOrCreateHybridSession(
     }
     cachedSession = null;
     cachedBackend = null;
+    cachedModelProfile = null;
   }
 
   // 1) Try GPU (WebGPU) FIRST whenever preferredMode === "auto" and adapter != null
@@ -429,51 +540,46 @@ async function getOrCreateHybridSession(
 
     if (adapter) {
       const adapterName = await readAdapterName(adapter);
+      const hasShaderF16 = Boolean(adapter.features?.has?.("shader-f16"));
+      const primaryProfile: "webgpu-fp16" | "webgpu-fp32" = hasShaderF16
+        ? "webgpu-fp16"
+        : "webgpu-fp32";
+
+      console.info(
+        `[StemNauta] GPU WebGPU detectada (${adapterName}), shader-f16=${hasShaderF16} -> usando ${MODEL_PROFILES[primaryProfile].label}`
+      );
+
       try {
-        let modelBytes: Uint8Array | null = await loadOrDownloadModelBytes(
-          "webgpu",
-          baseUrl,
+        return await createWebGpuSessionForProfile(
+          primaryProfile,
           adapterName,
-          navigator.hardwareConcurrency || 4
+          baseUrl
         );
-
-        postProgress({
-          phase: "initializing",
-          percent: 19,
-          message: `Compilando Demucs en tu GPU (${adapterName})...`,
-          backend: "webgpu",
-          adapterName,
-          cpuThreads: navigator.hardwareConcurrency || 4,
-          etaSeconds: 3,
-          downloadingModel: false,
-        });
-
-        const ortGpu = await loadWebGpuOrt();
-        // CRITICAL: model is ALREADY optimized before FP16 -> use graphOptimizationLevel: "disabled"
-        const session = await ortGpu.InferenceSession.create(modelBytes, {
-          executionProviders: ["webgpu"],
-          graphOptimizationLevel: "disabled",
-        });
-        modelBytes = null;
-
-        cachedOrt = ortGpu;
-        cachedSession = session;
-        cachedBackend = "webgpu";
-        cachedAdapterName = adapterName;
-        cachedThreads = navigator.hardwareConcurrency || 4;
-
-        return {
-          ort: ortGpu,
-          session,
-          backend: "webgpu",
-          adapterName,
-          cpuThreads: cachedThreads,
-        };
-      } catch (gpuErr) {
-        console.warn(
-          "[StemNauta] WebGPU falló al inicializar, cambiando automáticamente a CPU Multihilo WASM:",
-          gpuErr
-        );
+      } catch (primaryErr) {
+        // If FP16 failed despite shader-f16 flag, retry on GPU with pure FP32 before ever falling back to CPU
+        if (primaryProfile === "webgpu-fp16") {
+          console.warn(
+            "[StemNauta] WebGPU FP16 falló al inicializar, reintentando en GPU con modelo WebGPU FP32:",
+            primaryErr
+          );
+          try {
+            return await createWebGpuSessionForProfile(
+              "webgpu-fp32",
+              adapterName,
+              baseUrl
+            );
+          } catch (fp32Err) {
+            console.warn(
+              "[StemNauta] WebGPU FP32 también falló al inicializar, cambiando a CPU Multihilo WASM:",
+              fp32Err
+            );
+          }
+        } else {
+          console.warn(
+            "[StemNauta] WebGPU FP32 falló al inicializar, cambiando automáticamente a CPU Multihilo WASM:",
+            primaryErr
+          );
+        }
       }
     }
   }
@@ -577,16 +683,15 @@ class StreamingStemWavBuilder {
 }
 
 async function runFullSeparationPass(
-  ortMod: OrtModule,
-  session: OrtTypes.InferenceSession,
-  backend: ComputeBackend,
-  adapterName: string | null,
-  cpuThreads: number,
+  sessionInfo: ActiveSessionInfo,
   left: Float32Array,
   right: Float32Array,
   refMean: number,
   refStd: number
 ): Promise<Record<StemKey, Blob>> {
+  const { ort: ortMod, session, backend, modelProfile, adapterName, cpuThreads } =
+    sessionInfo;
+  const spec = MODEL_PROFILES[modelProfile];
   const totalSamples = left.length;
   const totalSec = totalSamples / SAMPLE_RATE;
 
@@ -614,7 +719,7 @@ async function runFullSeparationPass(
 
   const engineTag =
     backend === "webgpu"
-      ? `GPU WebGPU (${adapterName ?? "GPU"}) + CPU`
+      ? formatGpuDisplay(adapterName)
       : `CPU Multihilo (${cpuThreads} ${cpuThreads === 1 ? "hilo" : "hilos"})`;
 
   postProgress({
@@ -623,11 +728,13 @@ async function runFullSeparationPass(
     message: `Separando 5 pistas con ${engineTag}...`,
     detail: `Bloque 1/${numChunks} • 0:00 / ${formatClock(totalSec)}`,
     backend,
+    modelProfile,
+    modelApproxMb: spec.approxMb,
     adapterName,
     cpuThreads,
     etaSeconds: Math.max(
       3,
-      Math.round(numChunks * (backend === "webgpu" ? 1.4 : 6))
+      Math.round(numChunks * (backend === "webgpu" ? 2.5 : 8))
     ),
     downloadingModel: false,
   });
@@ -727,6 +834,8 @@ async function runFullSeparationPass(
       message: `Separando 5 pistas con ${engineTag}... ${pct}%`,
       detail: `Bloque ${done}/${numChunks} • ${formatClock(processedSec)} / ${formatClock(totalSec)}`,
       backend,
+      modelProfile,
+      modelApproxMb: spec.approxMb,
       adapterName,
       cpuThreads,
       etaSeconds: eta,
@@ -767,23 +876,17 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
     let stemWavBlobs: Record<StemKey, Blob>;
     try {
       stemWavBlobs = await runFullSeparationPass(
-        sessionInfo.ort,
-        sessionInfo.session,
-        sessionInfo.backend,
-        sessionInfo.adapterName,
-        sessionInfo.cpuThreads,
+        sessionInfo,
         left,
         right,
         refMean,
         refStd
       );
     } catch (runErr) {
-      // Automatic 1-shot fallback to CPU Multithreaded WASM if WebGPU failed mid-run
       if (sessionInfo.backend === "webgpu") {
-        console.warn(
-          "[StemNauta] WebGPU encontró un error durante la inferencia, cambiando a CPU Multihilo WASM:",
-          runErr
-        );
+        const prevProfile = sessionInfo.modelProfile;
+        const prevAdapter = sessionInfo.adapterName ?? "GPU WebGPU";
+
         try {
           await sessionInfo.session.release();
         } catch {
@@ -791,19 +894,64 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
         }
         cachedSession = null;
         cachedBackend = null;
+        cachedModelProfile = null;
 
-        sessionInfo = await createWasmMultithreadSession(baseUrl);
-        stemWavBlobs = await runFullSeparationPass(
-          sessionInfo.ort,
-          sessionInfo.session,
-          sessionInfo.backend,
-          sessionInfo.adapterName,
-          sessionInfo.cpuThreads,
-          left,
-          right,
-          refMean,
-          refStd
-        );
+        // First retry on GPU with pure FP32 if FP16 failed mid-run (e.g. NaN or f16 shader issue)
+        if (prevProfile === "webgpu-fp16") {
+          console.warn(
+            "[StemNauta] WebGPU FP16 falló durante la inferencia, reintentando en GPU con WebGPU FP32:",
+            runErr
+          );
+          try {
+            sessionInfo = await createWebGpuSessionForProfile(
+              "webgpu-fp32",
+              prevAdapter,
+              baseUrl
+            );
+            stemWavBlobs = await runFullSeparationPass(
+              sessionInfo,
+              left,
+              right,
+              refMean,
+              refStd
+            );
+          } catch (fp32RunErr) {
+            console.warn(
+              "[StemNauta] WebGPU FP32 falló durante la inferencia, cambiando a CPU Multihilo WASM:",
+              fp32RunErr
+            );
+            try {
+              await sessionInfo.session.release();
+            } catch {
+              // ignore
+            }
+            cachedSession = null;
+            cachedBackend = null;
+            cachedModelProfile = null;
+
+            sessionInfo = await createWasmMultithreadSession(baseUrl);
+            stemWavBlobs = await runFullSeparationPass(
+              sessionInfo,
+              left,
+              right,
+              refMean,
+              refStd
+            );
+          }
+        } else {
+          console.warn(
+            "[StemNauta] WebGPU encontró un error durante la inferencia, cambiando a CPU Multihilo WASM:",
+            runErr
+          );
+          sessionInfo = await createWasmMultithreadSession(baseUrl);
+          stemWavBlobs = await runFullSeparationPass(
+            sessionInfo,
+            left,
+            right,
+            refMean,
+            refStd
+          );
+        }
       } else {
         throw runErr;
       }
@@ -817,6 +965,7 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
       sampleRate: SAMPLE_RATE,
       elapsedSeconds,
       backend: sessionInfo.backend,
+      modelProfile: sessionInfo.modelProfile,
       adapterName: sessionInfo.adapterName,
       cpuThreads: sessionInfo.cpuThreads,
       stemWavBlobs,
@@ -826,7 +975,7 @@ self.onmessage = async (evt: MessageEvent<SeparateMsg>) => {
     let friendly = rawMsg;
     if (/failed to fetch|networkerror/i.test(rawMsg)) {
       friendly =
-        "No se pudo descargar el modelo de IA (~109 MB). Verificá tu conexión a internet la primera vez (luego queda guardado en caché y funciona 100% offline).";
+        "No se pudo descargar el modelo de IA. Verificá tu conexión a internet la primera vez (luego queda guardado en caché y funciona 100% offline).";
     }
     self.postMessage({ type: "error", error: friendly });
   }

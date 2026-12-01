@@ -34,12 +34,20 @@ export function SeparationPanel({
     (progress.backend === undefined && Boolean(device?.is_gpu));
 
   const engineLabel = isGpu
-    ? progress.adapterName
+    ? progress.adapterName && progress.adapterName !== "GPU WebGPU"
       ? `GPU WebGPU (${progress.adapterName}) + CPU`
       : "GPU WebGPU + CPU"
     : progress.cpuThreads
       ? `CPU Multihilo (${progress.cpuThreads} ${progress.cpuThreads === 1 ? "hilo" : "hilos"})`
       : device?.label ?? "CPU local";
+
+  const modelBadgeText =
+    progress.modelProfile === "webgpu-fp32"
+      ? "Modelo Demucs 6s WebGPU FP32"
+      : progress.modelProfile === "wasm"
+        ? "Modelo Demucs 6s CPU WASM"
+        : "Modelo Demucs 6s WebGPU FP16";
+  const modelApproxMb = progress.modelApproxMb ?? 109;
 
   return (
     <Card className="mx-auto max-w-3xl animate-fade-up p-6 sm:p-8">
@@ -125,7 +133,7 @@ export function SeparationPanel({
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
           }`}
         >
-          1. Modelo Demucs 6s FP16 {isPhase1 ? "Descargando..." : "Listo"}
+          {modelBadgeText} {isPhase1 ? "Descargando..." : "Listo"}
         </div>
         <div
           className={`rounded-xl border px-3 py-2 font-semibold ${
@@ -178,9 +186,9 @@ export function SeparationPanel({
 
       {isPhase1 && (
         <div className="mt-5 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/10 px-4 py-3 text-xs leading-relaxed text-foreground/90">
-          <strong>Descarga única inicial (~109 MB):</strong> el modelo Demucs FP16 optimizado
-          para WebGPU/WASM se guarda en tu navegador (IndexedDB). Las próximas canciones no
-          vuelven a descargarlo y funcionan <strong>100% offline</strong>.
+          <strong>Descarga única inicial (~{modelApproxMb} MB):</strong> el modelo Demucs
+          optimizado para tu GPU/CPU se guarda en tu navegador (IndexedDB). Las próximas
+          canciones no vuelven a descargarlo y funcionan <strong>100% offline</strong>.
         </div>
       )}
     </Card>
