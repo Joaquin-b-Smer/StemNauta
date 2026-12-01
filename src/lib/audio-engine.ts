@@ -26,7 +26,7 @@ function speedKey(speed: number): string {
 
 export class StemAudioEngine {
   private ctx: AudioContext | null = null;
-  private masterGain: GainNode | null = null;
+  private musicBusGain: GainNode | null = null;
   private limiter: DynamicsCompressorNode | null = null;
 
   private baseStems: Partial<Record<Exclude<TrackId, "click">, StereoAudio>> | null = null;
@@ -51,8 +51,8 @@ export class StemAudioEngine {
         (window as unknown as { webkitAudioContext: typeof AudioContext })
           .webkitAudioContext;
       this.ctx = new AudioCtx({ sampleRate: 44100 });
-      this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.masterVolume;
+      this.musicBusGain = this.ctx.createGain();
+      this.musicBusGain.gain.value = this.masterVolume;
 
       this.limiter = this.ctx.createDynamicsCompressor();
       this.limiter.threshold.value = -1.5;
@@ -61,7 +61,7 @@ export class StemAudioEngine {
       this.limiter.attack.value = 0.002;
       this.limiter.release.value = 0.08;
 
-      this.masterGain.connect(this.limiter);
+      this.musicBusGain.connect(this.limiter);
       this.limiter.connect(this.ctx.destination);
     }
     return this.ctx;
@@ -112,7 +112,12 @@ export class StemAudioEngine {
 
       gain.connect(panner);
       panner.connect(analyser);
-      analyser.connect(this.masterGain!);
+      // Click metronome bypasses musicBusGain so "Volumen general (Pista total)" never affects it
+      if (ch.id === "click") {
+        analyser.connect(this.limiter!);
+      } else {
+        analyser.connect(this.musicBusGain!);
+      }
 
       this.channelNodes.set(ch.id, {
         gain,
@@ -212,11 +217,12 @@ export class StemAudioEngine {
     };
   }
 
+  /** Controls overall volume of the 5 musical stems ONLY (metronome Click is unaffected). */
   setMasterVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(1.5, volume));
     this.masterVolume = clamped;
-    if (this.ctx && this.masterGain) {
-      this.masterGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.012);
+    if (this.ctx && this.musicBusGain) {
+      this.musicBusGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.012);
     }
   }
 

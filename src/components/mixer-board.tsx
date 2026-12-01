@@ -533,7 +533,7 @@ export function MixerBoard({
                 Volumen general (Pista total)
               </span>
               <span className="block text-[11px] text-muted-foreground">
-                Control maestro de toda la canción
+                Controla las 5 pistas musicales (sin afectar el Click)
               </span>
             </div>
           </div>
