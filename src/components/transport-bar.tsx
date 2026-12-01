@@ -64,9 +64,9 @@ const SPEED_PRESETS: Array<{ value: number; label: string }> = [
   { value: 0.75, label: "0.75x" },
   { value: 0.85, label: "0.85x" },
   { value: 1.0, label: "1x (Normal)" },
+  { value: 1.15, label: "1.15x" },
   { value: 1.25, label: "1.25x" },
   { value: 1.5, label: "1.5x" },
-  { value: 2.0, label: "2x" },
 ];
 
 export function TransportBar({
@@ -403,7 +403,7 @@ export function TransportBar({
             })}
           </div>
 
-          {/* Fine Slider 0.5x -> 2.0x in 0.05x increments */}
+          {/* Fine Slider 0.5x -> 1.5x in 0.05x increments (1.0x dead center) */}
           <div className="flex flex-1 items-center gap-2.5 lg:pl-2">
             <span className="font-mono text-[11px] font-bold text-muted-foreground">
               0.5x
@@ -411,11 +411,16 @@ export function TransportBar({
             <input
               type="range"
               min={0.5}
-              max={2.0}
+              max={1.5}
               step={0.05}
               disabled={changingSpeed}
               value={sliderSpeed}
               onChange={(e) => setSliderSpeed(Number(e.target.value))}
+              onDoubleClick={() => {
+                if (!changingSpeed && Math.abs(playbackSpeed - 1.0) >= 0.005) {
+                  onPlaybackSpeedChange(1.0);
+                }
+              }}
               onMouseUp={() => {
                 if (Math.abs(sliderSpeed - playbackSpeed) >= 0.005) {
                   onPlaybackSpeedChange(sliderSpeed);
@@ -431,11 +436,12 @@ export function TransportBar({
                   onPlaybackSpeedChange(sliderSpeed);
                 }
               }}
-              aria-label="Control fino de velocidad global (0.5x a 2.0x)"
+              title="Doble clic para volver a 1x (Normal)"
+              aria-label="Control fino de velocidad global (0.5x a 1.5x)"
               className="stemnauta-slider flex-1"
             />
             <span className="font-mono text-[11px] font-bold text-muted-foreground">
-              2.0x
+              1.5x
             </span>
           </div>
         </div>

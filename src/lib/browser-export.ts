@@ -206,7 +206,7 @@ export async function exportAudioInBrowser(params: {
     metronome,
   } = params;
 
-  const spd = Math.max(0.5, Math.min(2.0, Math.round(speed * 20) / 20));
+  const spd = Math.max(0.5, Math.min(1.5, Math.round(speed * 20) / 20));
   const isModifiedSpeed = Math.abs(spd - 1.0) >= 0.005;
   const speedPart = isModifiedSpeed ? `_${formatSpeedLabel(spd)}` : "";
   const baseName = sanitizeExportBaseName(originalFilename);

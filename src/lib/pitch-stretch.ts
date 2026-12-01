@@ -14,7 +14,7 @@ export function timeStretchStereoPreservePitch(
   input: StereoAudio,
   speed: number
 ): StereoAudio {
-  const spd = Math.max(0.5, Math.min(2.0, Math.round(speed * 20) / 20));
+  const spd = Math.max(0.5, Math.min(1.5, Math.round(speed * 20) / 20));
   const { left, right, sampleRate } = input;
   const inLen = left.length;
 

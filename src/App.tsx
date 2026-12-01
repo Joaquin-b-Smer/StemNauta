@@ -652,7 +652,7 @@ export function App() {
   };
 
   const handlePlaybackSpeedChange = async (nextSpeed: number) => {
-    const rounded = Math.max(0.5, Math.min(2.0, Math.round(nextSpeed * 20) / 20));
+    const rounded = Math.max(0.5, Math.min(1.5, Math.round(nextSpeed * 20) / 20));
     setPlaybackSpeed(rounded);
     if (!sessionResult || !activeMetronome || !engineRef.current) return;
     setChangingSpeed(true);

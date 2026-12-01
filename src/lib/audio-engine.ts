@@ -164,7 +164,7 @@ export class StemAudioEngine {
    */
   async setPlaybackSpeed(speed: number, clickAudioAtSpeed: StereoAudio): Promise<void> {
     if (!this.baseStems) return;
-    const targetSpeed = Math.max(0.5, Math.min(2.0, Math.round(speed * 20) / 20));
+    const targetSpeed = Math.max(0.5, Math.min(1.5, Math.round(speed * 20) / 20));
     const sKey = speedKey(targetSpeed);
 
     if (!this.stemBuffersBySpeed.has(sKey)) {

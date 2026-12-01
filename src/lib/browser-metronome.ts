@@ -1003,7 +1003,7 @@ export function synthesizeClickTrackInBrowser(
   speed = 1.0,
   targetNumSamples?: number
 ): StereoAudio {
-  const spd = Math.max(0.5, Math.min(2.0, speed));
+  const spd = Math.max(0.5, Math.min(1.5, speed));
   const meter = timeSignature ?? metronome.detected_time_signature ?? "4/4";
   const period = SUPPORTED_METERS[meter] ?? 4;
   const phase = metronome.bar_phases?.[meter] ?? 0;
