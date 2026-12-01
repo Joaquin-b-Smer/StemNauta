@@ -19,7 +19,7 @@ export function Footer() {
               <span className="text-base font-extrabold tracking-tight">
                 Stem<span className="text-[#EAB308] dark:text-[#FACC15]">Nauta</span>{" "}
                 <span className="text-xs font-semibold text-muted-foreground">
-                  by JoApps • Familia JoApps
+                  by JoApps
                 </span>
               </span>
             </div>
@@ -51,7 +51,7 @@ export function Footer() {
         <div className="mt-6 flex flex-col items-start justify-between gap-2 border-t border-border/70 pt-5 text-xs text-muted-foreground sm:flex-row sm:items-center">
           <p>
             © {new Date().getFullYear()} <strong className="text-foreground">JoApps</strong>{" "}
-            — Una aplicación web de la familia JoApps (como PDFNauta).
+            — 100% Gratuita
           </p>
           <p className="inline-flex flex-wrap items-center gap-1.5 font-medium text-foreground/85">
             <span>StemNauta</span>
