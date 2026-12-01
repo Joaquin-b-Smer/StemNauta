@@ -62,7 +62,8 @@
     ],
     "asarUnpack": [
       "electron/native-demucs-worker.cjs",
-      "**/node_modules/onnxruntime-node/**/*"
+      "**/node_modules/onnxruntime-node/**/*",
+      "**/node_modules/onnxruntime-common/**/*"
     ],
     "win": {
       "signAndEditExecutable": false,
