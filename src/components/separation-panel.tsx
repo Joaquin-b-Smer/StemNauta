@@ -119,7 +119,9 @@ export function SeparationPanel({
         )}
         <span>
           {isGpu
-            ? `Usando tu GPU (${progress.adapterName ?? "WebGPU"}) para la red neuronal Demucs + tu CPU para mezcla, overlap y metrónomo.`
+            ? progress.turboActive
+              ? `Modo Turbo simultáneo: tu GPU (${progress.adapterName ?? "WebGPU"}) y tu CPU (${progress.cpuThreads ?? 4} hilos) están separando bloques en paralelo al mismo tiempo.`
+              : `Usando tu GPU (${progress.adapterName ?? "WebGPU"}) para la red neuronal Demucs + tu CPU para mezcla, overlap y metrónomo.`
             : `Usando tu CPU (${progress.cpuThreads ?? 1} ${(progress.cpuThreads ?? 1) === 1 ? "hilo" : "hilos"} WASM SIMD) en modo compatible local.`}
         </span>
       </div>

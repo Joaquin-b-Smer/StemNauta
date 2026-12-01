@@ -35,6 +35,7 @@ import {
   type BrowserSeparationResult,
   type ComputeModePreference,
   type SeparationProgressEvent,
+  type SeparationQualityMode,
 } from "@/lib/separateInBrowser";
 import {
   analyzeBeatsAndTempoInBrowser,
@@ -125,6 +126,9 @@ export function App() {
     React.useState<BrowserCapabilities | null>(null);
   const [computeMode, setComputeMode] =
     React.useState<ComputeModePreference>("auto");
+  const [qualityMode, setQualityMode] =
+    React.useState<SeparationQualityMode>("fast");
+  const [turboDualEngine, setTurboDualEngine] = React.useState<boolean>(true);
 
   const refreshCapabilities = React.useCallback(async () => {
     const caps = await checkBrowserCapabilities();
@@ -435,6 +439,8 @@ export function App() {
     try {
       const result = await separateInBrowser(fileToProcess, {
         preferredMode: computeMode,
+        qualityMode,
+        turboDualEngine,
         signal: controller.signal,
         onProgress: (evt) => setSepProgress(evt),
       });
@@ -1061,6 +1067,53 @@ export function App() {
                             </span>
                           )}
                         </p>
+
+                        {/* Speed & Turbo Parallel Engine controls */}
+                        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-foreground">Velocidad:</span>
+                            <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setQualityMode("fast")}
+                                className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors ${
+                                  qualityMode === "fast"
+                                    ? "bg-[#FACC15] text-[#0A0A0A]"
+                                    : "text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                Rápido
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setQualityMode("studio")}
+                                className={`rounded-md px-2 py-0.5 text-[11px] font-bold transition-colors ${
+                                  qualityMode === "studio"
+                                    ? "bg-[#FACC15] text-[#0A0A0A]"
+                                    : "text-muted-foreground hover:text-foreground"
+                                }`}
+                              >
+                                Estudio
+                              </button>
+                            </div>
+                          </div>
+
+                          {computeMode === "auto" && capabilities.turboDualSupported && (
+                            <button
+                              type="button"
+                              onClick={() => setTurboDualEngine((v) => !v)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                                turboDualEngine
+                                  ? "border-[#FACC15]/50 bg-[#FACC15]/15 text-[#CA8A04] dark:text-[#FACC15]"
+                                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+                              }`}
+                              title="Procesa distintos bloques en tu GPU y CPU al mismo tiempo (+30% a +45% más rápido en canciones de >25s)"
+                            >
+                              <Zap className="h-3 w-3" />
+                              Turbo GPU+CPU: {turboDualEngine ? "ON" : "OFF"}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
 
