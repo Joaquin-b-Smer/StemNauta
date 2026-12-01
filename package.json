@@ -65,7 +65,9 @@
       "**/node_modules/onnxruntime-node/**/*",
       "**/node_modules/onnxruntime-common/**/*"
     ],
+    "afterPack": "electron/after-pack.cjs",
     "win": {
+      "icon": "electron/icon.ico",
       "signAndEditExecutable": false,
       "target": [
         {
@@ -81,7 +83,10 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "StemNauta"
+      "shortcutName": "StemNauta",
+      "installerIcon": "electron/icon.ico",
+      "uninstallerIcon": "electron/icon.ico",
+      "installerHeaderIcon": "electron/icon.ico"
     },
     "mac": {
       "category": "public.app-category.music",

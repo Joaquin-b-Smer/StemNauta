@@ -41,12 +41,14 @@ function getCachedNativeProfiles() {
 }
 
 function createWindow() {
+  const iconPath = path.join(__dirname, "icon.png");
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 900,
     minWidth: 960,
     minHeight: 680,
     title: "StemNauta by JoApps — App de Escritorio (Motor Nativo C++)",
+    icon: fs.existsSync(iconPath) ? iconPath : undefined,
     backgroundColor: "#0A0A0A",
     autoHideMenuBar: true,
     webPreferences: {
