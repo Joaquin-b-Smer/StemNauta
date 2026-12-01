@@ -15,6 +15,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useLanguage } from "@/context/language-context";
 import { cn, formatSpeedLabel, formatTime } from "@/lib/utils";
 import type {
   ClickAccent,
@@ -98,6 +99,7 @@ export function TransportBar({
   onSaveZoneBpm,
   onResetAuto,
 }: TransportBarProps) {
+  const { t } = useLanguage();
   const waveRef = React.useRef<HTMLDivElement>(null);
 
   // Inline BPM editor state (shared by top-right main BPM pencil AND every chip pencil)
@@ -209,7 +211,7 @@ export function TransportBar({
               size="lg"
               onClick={onPlayPause}
               className="h-12 w-12 rounded-2xl p-0"
-              aria-label={isPlaying ? "Pausar" : "Reproducir"}
+              aria-label={isPlaying ? t.transport.pause : t.transport.play}
             >
               {isPlaying ? (
                 <Pause className="h-5 w-5 fill-current" />
@@ -223,8 +225,8 @@ export function TransportBar({
               size="icon"
               onClick={onStop}
               className="h-10 w-10 rounded-xl"
-              title="Detener y volver al inicio"
-              aria-label="Detener"
+              title={t.transport.stopTitle}
+              aria-label={t.transport.stop}
             >
               <Square className="h-4 w-4 fill-current" />
             </Button>
@@ -234,8 +236,8 @@ export function TransportBar({
               size="icon"
               onClick={() => onSeek(0)}
               className="h-10 w-10 rounded-xl"
-              title="Volver al inicio (0:00)"
-              aria-label="Reiniciar"
+              title={t.transport.restartTitle}
+              aria-label={t.transport.restart}
             >
               <RotateCcw className="h-4 w-4" />
             </Button>
@@ -247,7 +249,7 @@ export function TransportBar({
                 {filename}
               </h2>
               <Badge variant="beta" className="text-[11px]">
-                5 pistas + Click
+                {t.transport.badgeStems}
               </Badge>
             </div>
             <p className="mt-0.5 font-mono text-xs text-muted-foreground tabular-nums">
@@ -274,8 +276,8 @@ export function TransportBar({
                   <button
                     type="button"
                     onClick={openEditorForCurrentSection}
-                    title="Editar BPM de la sección que está sonando"
-                    aria-label="Editar BPM de la sección actual"
+                    title={t.transport.editCurrentBpmTitle}
+                    aria-label={t.transport.editCurrentBpmTitle}
                     className="ml-0.5 inline-flex h-6 w-6 items-center justify-center rounded-lg border border-border bg-secondary/70 text-muted-foreground transition-colors hover:border-[#FACC15] hover:bg-[#FACC15]/15 hover:text-[#CA8A04] dark:hover:text-[#FACC15]"
                   >
                     <Pencil className="h-3 w-3" />
@@ -283,12 +285,12 @@ export function TransportBar({
                 </div>
                 <p className="text-[11px] text-muted-foreground">
                   {isModifiedSpeed
-                    ? `En ${formatSpeedLabel(playbackSpeed)} (Original: ${displayBpm.toFixed(1)} BPM)`
+                    ? `${t.transport.speedIn} ${formatSpeedLabel(playbackSpeed)} (${t.transport.originalWord} ${displayBpm.toFixed(1)} BPM)`
                     : currentSection
-                      ? `Sección ${formatTime(currentSection.start)} – ${formatTime(currentSection.end)}`
+                      ? `${t.transport.sectionWord} ${formatTime(currentSection.start)} – ${formatTime(currentSection.end)}`
                       : metronome.has_tempo_changes
-                        ? `Tempo variable (${metronome.min_bpm.toFixed(0)}–${metronome.max_bpm.toFixed(0)} BPM)`
-                        : `Tempo estable (~${metronome.avg_bpm.toFixed(1)} BPM)`}
+                        ? `${t.transport.variableTempo} (${metronome.min_bpm.toFixed(0)}–${metronome.max_bpm.toFixed(0)} BPM)`
+                        : `${t.transport.stableTempo} (~${metronome.avg_bpm.toFixed(1)} BPM)`}
                 </p>
               </div>
             </div>
@@ -299,7 +301,7 @@ export function TransportBar({
             <div className="flex flex-col items-center gap-1">
               <div className="flex items-center gap-1.5">
                 <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Compás
+                  {t.transport.meterLabel}
                 </span>
                 <span className="rounded bg-[#FACC15]/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-[#CA8A04] dark:text-[#FACC15]">
                   {timeSignature}
@@ -351,18 +353,18 @@ export function TransportBar({
             </div>
             <div>
               <span className="block text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                Velocidad de práctica
+                {t.transport.practiceSpeedLabel}
               </span>
               <span className="text-base font-extrabold tracking-tight text-foreground sm:text-lg">
-                Velocidad:{" "}
+                {t.transport.speedPrefix}{" "}
                 <span className="text-[#CA8A04] dark:text-[#FACC15]">
                   {formatSpeedLabel(sliderSpeed)}
                 </span>{" "}
-                - Todo el tema
+                {t.transport.wholeSongSuffix}
               </span>
             </div>
             <Badge variant="local" className="text-[10px]">
-              Sin cambiar el tono (Pitch intacto)
+              {t.transport.pitchIntact}
             </Badge>
           </div>
 
@@ -375,7 +377,7 @@ export function TransportBar({
             className="h-8 text-xs font-extrabold"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Volver a 1x
+            {t.transport.backTo1x}
           </Button>
         </div>
 
@@ -384,6 +386,8 @@ export function TransportBar({
           <div className="flex flex-wrap items-center gap-1.5">
             {SPEED_PRESETS.map((preset) => {
               const active = Math.abs(playbackSpeed - preset.value) < 0.005;
+              const presetLabel =
+                preset.value === 1.0 ? t.transport.normal1x : preset.label;
               return (
                 <button
                   key={preset.value}
@@ -397,7 +401,7 @@ export function TransportBar({
                       : "border-border bg-card text-foreground hover:border-[#FACC15]/60 hover:bg-secondary/70"
                   )}
                 >
-                  {preset.label}
+                  {presetLabel}
                 </button>
               );
             })}
@@ -557,7 +561,7 @@ export function TransportBar({
 
         {/* Helper caption */}
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span>Tocá un cambio de tempo abajo para corregirlo</span>
+          <span>{t.transport.waveHelper}</span>
 
           {loopingZoneId && (
             <button
@@ -566,7 +570,7 @@ export function TransportBar({
               className="inline-flex items-center gap-1 rounded-md border border-[#FACC15] bg-[#FACC15]/20 px-2 py-0.5 text-[11px] font-bold text-[#CA8A04] dark:text-[#FACC15]"
             >
               <Repeat className="h-3 w-3" />
-              Loop de zona activo (clic para salir)
+              {t.transport.loopActive}
             </button>
           )}
         </div>
@@ -578,8 +582,8 @@ export function TransportBar({
               <div className="flex items-center gap-2 text-xs font-extrabold text-foreground">
                 <Pencil className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
                 <span>
-                  Corregir BPM — Sección {formatTime(editingZone.start)} a{" "}
-                  {formatTime(editingZone.end)}
+                  {t.transport.editBpmTitle} {formatTime(editingZone.start)}{" "}
+                  {t.transport.toWord} {formatTime(editingZone.end)}
                 </span>
               </div>
 
@@ -595,8 +599,8 @@ export function TransportBar({
               >
                 <Repeat className="h-3.5 w-3.5" />
                 {isEditingZoneLooping
-                  ? "Detener loop de esta zona"
-                  : "Escuchar solo esta zona en loop"}
+                  ? t.transport.stopLoopZone
+                  : t.transport.listenLoopZone}
               </button>
             </div>
 
@@ -678,7 +682,7 @@ export function TransportBar({
                   ) : (
                     <Check className="h-3.5 w-3.5" />
                   )}
-                  Guardar
+                  {t.transport.saveBtn}
                 </Button>
                 <Button
                   type="button"
@@ -687,7 +691,7 @@ export function TransportBar({
                   onClick={handleCloseEditor}
                   className="h-8 px-3 text-xs"
                 >
-                  Cancelar
+                  {t.transport.cancelBtn}
                 </Button>
               </div>
             </div>
@@ -700,7 +704,8 @@ export function TransportBar({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
                 <TrendingUp className="h-3.5 w-3.5" />
-                Cambios de tempo detectados ({zones.length} secciones):
+                {t.transport.tempoChangesLabel} ({zones.length}{" "}
+                {t.transport.sectionsWord}):
               </span>
 
               {hasManualEdits && (
@@ -713,7 +718,7 @@ export function TransportBar({
                   className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary/70 px-2.5 py-1 text-[11px] font-bold text-foreground transition-colors hover:border-[#FACC15] hover:bg-[#FACC15]/15"
                 >
                   <RotateCcw className="h-3 w-3 text-[#CA8A04] dark:text-[#FACC15]" />
-                  Restablecer detección automática
+                  {t.transport.resetAutoBtn}
                 </button>
               )}
             </div>
@@ -728,7 +733,7 @@ export function TransportBar({
                   z.fromBpm !== undefined && Math.abs(z.bpm - z.fromBpm) >= 1.5;
 
                 const labelText = z.edited
-                  ? `${formatTime(z.start)} • ${z.bpm.toFixed(1)} BPM - Editado`
+                  ? `${formatTime(z.start)} • ${z.bpm.toFixed(1)} BPM - ${t.transport.editedWord}`
                   : hasShift
                     ? `${formatTime(z.start)} • ${Math.round(z.fromBpm!)} → ${Math.round(z.bpm)} BPM`
                     : `${formatTime(z.start)} • ${Math.round(z.bpm)} BPM`;

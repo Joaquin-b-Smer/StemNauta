@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Music, UploadCloud } from "lucide-react";
+import { useLanguage } from "@/context/language-context";
 import { cn } from "@/lib/utils";
 
 interface AudioDropzoneProps {
@@ -15,6 +16,7 @@ export function AudioDropzone({
   disabled = false,
   selectedFile,
 }: AudioDropzoneProps) {
+  const { t } = useLanguage();
   const inputRef = React.useRef<HTMLInputElement>(null);
   const [dragging, setDragging] = React.useState(false);
 
@@ -87,20 +89,18 @@ export function AudioDropzone({
 
       <h2 className="mt-2.5 text-base font-bold text-foreground sm:text-lg">
         {dragging
-          ? "¡Soltá tu canción ahora!"
+          ? t.dropzone.dropNow
           : selectedFile
             ? selectedFile.name
-            : "Arrastrá tu canción acá o hacé clic para elegir"}
+            : t.dropzone.dragOrClick}
       </h2>
 
       <p className="mt-1 max-w-md text-xs text-muted-foreground">
-        {selectedFile
-          ? "Hacé clic o arrastrá otro archivo si querés cambiar de canción"
-          : "Procesamiento 100% local en tu equipo • Sin límites de nube"}
+        {selectedFile ? t.dropzone.changeHint : t.dropzone.localHint}
       </p>
 
       <div className="mt-4 inline-flex items-center gap-2 rounded-xl bg-[#FACC15] px-4 py-2 text-xs font-bold text-[#0A0A0A] shadow-sm transition-colors group-hover:bg-[#EAB308] sm:text-sm">
-        {selectedFile ? "Cambiar canción" : "Elegir archivo de audio"}
+        {selectedFile ? t.dropzone.changeBtn : t.dropzone.chooseBtn}
       </div>
     </div>
   );

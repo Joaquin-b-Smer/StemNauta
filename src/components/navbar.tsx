@@ -10,6 +10,8 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { LanguageToggle } from "@/components/language-toggle";
+import { useLanguage } from "@/context/language-context";
 import { APP_VERSION } from "@/config/version";
 import type { DeviceInfo } from "@/types/stemnauta";
 
@@ -26,6 +28,8 @@ export function Navbar({
   device,
   onResetHome,
 }: NavbarProps) {
+  const { t } = useLanguage();
+
   const handleJoAppsClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (window.stemNautaDesktop?.openExternal) {
       e.preventDefault();
@@ -43,8 +47,8 @@ export function Navbar({
             target="_blank"
             rel="noreferrer"
             onClick={handleJoAppsClick}
-            title="Volver a JoApps"
-            aria-label="Volver a JoApps"
+            title={t.navbar.backToJoApps}
+            aria-label={t.navbar.backToJoApps}
             className="group relative inline-flex shrink-0 items-center rounded-lg bg-zinc-950 px-2 py-1 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] dark:bg-transparent dark:p-0"
           >
             <img
@@ -53,7 +57,7 @@ export function Navbar({
               className="h-6 w-auto object-contain sm:h-8 md:h-9"
             />
             <span className="pointer-events-none absolute left-0 top-full z-50 mt-2 hidden whitespace-nowrap rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] font-semibold text-foreground opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 md:block">
-              Volver a JoApps
+              {t.navbar.backToJoApps}
             </span>
           </a>
         </div>
@@ -86,40 +90,42 @@ export function Navbar({
               by <span className="text-foreground">JoApps</span>
             </span>
             <span className="mt-0.5 hidden text-[11px] text-muted-foreground sm:block">
-              Separador de 5 pistas y metrónomo inteligente 100% local
+              {t.navbar.tagline}
             </span>
           </div>
         </button>
 
-        {/* Right: GPU/CPU Device + Offline badge + Theme toggle */}
+        {/* Right: GPU/CPU Device + Offline badge + ES/EN Language Toggle + Theme Toggle (exact PDFNauta/JoApps order) */}
         <div className="flex items-center gap-2 justify-self-end lg:gap-2.5">
           {device && (
             <Badge
               variant={device.is_gpu ? "beta" : "outline"}
               className="hidden py-1 text-xs xl:inline-flex"
-              title={`Motor local detectado: ${device.label}`}
+              title={`${t.navbar.engineTitlePrefix}: ${device.label}`}
             >
               {device.is_gpu ? (
                 <Zap className="h-3.5 w-3.5 shrink-0" />
               ) : (
                 <Cpu className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span className="max-w-[180px] truncate">{device.label}</span>
+              <span className="max-w-[165px] truncate">{device.label}</span>
             </Badge>
           )}
 
-          <Badge variant="local" className="hidden py-1 text-xs sm:inline-flex">
+          <Badge variant="local" className="hidden py-1 text-xs md:inline-flex">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
-            <span>100% Local</span>
+            <span>{t.navbar.localBadge}</span>
           </Badge>
+
+          <LanguageToggle />
 
           <Button
             type="button"
             variant="outline"
             size="icon"
             onClick={onToggleTheme}
-            aria-label={isDark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
-            title={isDark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
+            aria-label={isDark ? t.navbar.switchToLight : t.navbar.switchToDark}
+            title={isDark ? t.navbar.switchToLight : t.navbar.switchToDark}
             className="rounded-xl border-border/90"
           >
             {isDark ? (
@@ -135,6 +141,7 @@ export function Navbar({
 }
 
 export function LocalPrivacyBanner() {
+  const { t } = useLanguage();
   const [dismissed, setDismissed] = React.useState(false);
 
   if (dismissed) return null;
@@ -146,20 +153,19 @@ export function LocalPrivacyBanner() {
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15] sm:mt-0" />
           <p className="leading-relaxed">
             <strong className="font-semibold text-foreground">
-              Tu música nunca sale de tu equipo.
+              {t.navbar.bannerStrong}
             </strong>{" "}
-            Todo el procesamiento Demucs (GPU WebGPU + CPU), beat tracking, compás y mezcla
-            se ejecuta{" "}
+            {t.navbar.bannerMiddle}{" "}
             <span className="font-medium text-emerald-700 dark:text-emerald-400">
-              100% local en tu navegador
+              {t.navbar.bannerHighlight}
             </span>{" "}
-            sin instalar nada y sin subir ningún audio a servidores.
+            {t.navbar.bannerAfter}
           </p>
         </div>
         <button
           type="button"
           onClick={() => setDismissed(true)}
-          aria-label="Ocultar aviso"
+          aria-label={t.navbar.dismissBanner}
           className="rounded-lg p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
         >
           <X className="h-3.5 w-3.5" />

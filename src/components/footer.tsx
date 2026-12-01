@@ -1,5 +1,6 @@
 import { AudioWaveform, ShieldCheck } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
+import { useLanguage } from "@/context/language-context";
 import {
   APP_RELEASE_DATE,
   APP_VERSION,
@@ -7,6 +8,8 @@ import {
 } from "@/config/version";
 
 export function Footer() {
+  const { t } = useLanguage();
+
   return (
     <footer className="mt-16 border-t border-border bg-card/60">
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
@@ -28,11 +31,9 @@ export function Footer() {
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
               <p>
                 <strong className="text-foreground">
-                  Tu música nunca sale de tu equipo.
+                  {t.footer.privacyStrong}
                 </strong>{" "}
-                Separación en 5 pistas con Demucs usando tu GPU (WebGPU) + CPU en el
-                navegador, detección dinámica de tempo y compás, velocidad de práctica sin
-                cambiar el tono y exportación WAV/MP3 estéreo 100% local.
+                {t.footer.privacyText}
               </p>
             </div>
           </div>
@@ -40,10 +41,10 @@ export function Footer() {
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="local" className="py-1 text-xs">
               <ShieldCheck className="h-3.5 w-3.5" />
-              Procesamiento 100% Local
+              {t.footer.badgeLocal}
             </Badge>
             <Badge variant="beta" className="py-1 text-xs">
-              GPU WebGPU + CPU • 5 Pistas + Click
+              {t.footer.badgeEngine}
             </Badge>
           </div>
         </div>
@@ -51,7 +52,7 @@ export function Footer() {
         <div className="mt-6 flex flex-col items-start justify-between gap-2 border-t border-border/70 pt-5 text-xs text-muted-foreground sm:flex-row sm:items-center">
           <p>
             © {new Date().getFullYear()} <strong className="text-foreground">JoApps</strong>{" "}
-            — 100% Gratuita
+            — {t.footer.freeTag}
           </p>
           <p className="inline-flex flex-wrap items-center gap-1.5 font-medium text-foreground/85">
             <span>StemNauta</span>

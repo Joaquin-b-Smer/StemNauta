@@ -11,6 +11,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { useLanguage } from "@/context/language-context";
 import { cn, formatSpeedLabel } from "@/lib/utils";
 import type {
   ClickAccent,
@@ -37,18 +38,6 @@ interface ExportPanelProps {
   onExportMix: () => void;
 }
 
-const ACCENT_LABEL: Record<ClickAccent, string> = {
-  accented: "Acentuado",
-  flat: "Sin acentuación",
-  downbeat_only: "Solo tiempo 1",
-};
-
-const SOUND_LABEL: Record<ClickSound, string> = {
-  palito: "Palito",
-  campana: "Campana en el 1",
-  shaker: "Shaker",
-};
-
 export function ExportPanel({
   format,
   onFormatChange,
@@ -65,16 +54,23 @@ export function ExportPanel({
   onExportStems,
   onExportMix,
 }: ExportPanelProps) {
+  const { t } = useLanguage();
   const anySolo = channels.some((c) => c.solo);
+  const trackName = (c: MixerChannelState) =>
+    t.mixer.tracks[c.id]?.label ?? c.label;
   const audibleLabels = channels
     .filter((c) => (anySolo ? c.solo : !c.muted))
-    .map((c) => c.label);
+    .map(trackName);
 
   const pannedChannels = channels.filter((c) => Math.round(c.pan) !== 0);
-  const effectiveExportSpeed = exportSpeedMode === "current" ? playbackSpeed : 1.0;
+  const effectiveExportSpeed =
+    exportSpeedMode === "current" ? playbackSpeed : 1.0;
   const speedTag = formatSpeedLabel(effectiveExportSpeed);
   const currentSpeedTag = formatSpeedLabel(playbackSpeed);
   const isSpeedExport = Math.abs(effectiveExportSpeed - 1.0) >= 0.005;
+
+  const soundLabel = t.mixer.clickSounds[clickSound].label;
+  const accentLabel = t.mixer.clickAccents[clickAccent].label;
 
   return (
     <Card className="p-5 sm:p-6">
@@ -82,20 +78,19 @@ export function ExportPanel({
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg font-extrabold tracking-tight text-foreground">
-              Exportar y Descargar Audio
+              {t.exportPanel.title}
             </h3>
             <Badge variant="local" className="text-[11px]">
               <Headphones className="h-3 w-3" />
-              Estéreo L/R garantizado
+              {t.exportPanel.badgeStereo}
             </Badge>
             <Badge variant="beta" className="text-[11px]">
               <Sparkles className="h-3 w-3" />
-              Normalización automática
+              {t.exportPanel.badgeNorm}
             </Badge>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
-            Elegí el formato de exportación. Tanto WAV como MP3 se exportan en estéreo real
-            para respetar el paneo de cada pista.
+            {t.exportPanel.desc}
           </p>
         </div>
 
@@ -111,14 +106,14 @@ export function ExportPanel({
                 : "border-border bg-background text-foreground hover:border-[#FACC15]/60"
             )}
           >
-            <div className="text-xs font-extrabold">WAV • Estudio</div>
+            <div className="text-xs font-extrabold">{t.exportPanel.wavTitle}</div>
             <div
               className={cn(
                 "text-[10px] font-medium",
                 format === "wav" ? "text-[#0A0A0A]/80" : "text-muted-foreground"
               )}
             >
-              Máxima calidad estéreo
+              {t.exportPanel.wavDesc}
             </div>
           </button>
 
@@ -132,14 +127,14 @@ export function ExportPanel({
                 : "border-border bg-background text-foreground hover:border-[#FACC15]/60"
             )}
           >
-            <div className="text-xs font-extrabold">MP3 • Practicar</div>
+            <div className="text-xs font-extrabold">{t.exportPanel.mp3Title}</div>
             <div
               className={cn(
                 "text-[10px] font-medium",
                 format === "mp3" ? "text-[#0A0A0A]/80" : "text-muted-foreground"
               )}
             >
-              Pesa menos • 256k estéreo
+              {t.exportPanel.mp3Desc}
             </div>
           </button>
         </div>
@@ -151,12 +146,12 @@ export function ExportPanel({
           <Gauge className="h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
           <div>
             <span className="font-extrabold text-foreground">
-              Velocidad de exportación
+              {t.exportPanel.speedTitle}
             </span>
             <p className="text-[11px] text-muted-foreground">
               {isSpeedExport
-                ? `Se exportará TODO el tema a ${speedTag} (tono original) • ej: tema_${speedTag}_mezcla.${format}`
-                : "Se exportará todo el tema a velocidad normal (1x)"}
+                ? `${t.exportPanel.speedModifiedBefore} ${speedTag} ${t.exportPanel.speedModifiedMid}${speedTag}_mix.${format}`
+                : t.exportPanel.speedNormalDesc}
             </p>
           </div>
         </div>
@@ -172,7 +167,7 @@ export function ExportPanel({
                 : "border-border bg-card text-muted-foreground hover:border-[#FACC15]/50 hover:text-foreground"
             )}
           >
-            Exportar a velocidad actual ({currentSpeedTag})
+            {t.exportPanel.speedCurrentBtn} ({currentSpeedTag})
           </button>
 
           <button
@@ -185,7 +180,7 @@ export function ExportPanel({
                 : "border-border bg-card text-muted-foreground hover:border-[#FACC15]/50 hover:text-foreground"
             )}
           >
-            Exportar a velocidad normal (1x)
+            {t.exportPanel.speedNormalBtn}
           </button>
         </div>
       </div>
@@ -201,20 +196,23 @@ export function ExportPanel({
               </div>
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
-                  Opción A
+                  {t.exportPanel.optionA}
                 </span>
                 <h4 className="text-base font-extrabold text-foreground">
-                  Descargar pistas individuales (ZIP)
+                  {t.exportPanel.optionATitle}
                 </h4>
               </div>
             </div>
 
             <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-              Descargá un archivo <strong className="text-foreground">.ZIP</strong> con cada
-              pista por separado (voz, bateria, bajo, guitarra, otros, click_metronomo) en{" "}
-              <strong className="text-foreground uppercase">{format} estéreo</strong>. Cada
-              pista respeta su volumen, paneo L/R y configuración de Click ({SOUND_LABEL[clickSound]}
-              , {timeSignature}, {ACCENT_LABEL[clickAccent]}).
+              {t.exportPanel.optionADesc1}{" "}
+              <strong className="text-foreground">.ZIP</strong>{" "}
+              {t.exportPanel.optionADesc2}{" "}
+              <strong className="text-foreground uppercase">
+                {format} {t.exportPanel.optionADesc3}
+              </strong>
+              {t.exportPanel.optionADesc4} ({soundLabel}, {timeSignature},{" "}
+              {accentLabel}).
             </p>
           </div>
 
@@ -232,8 +230,8 @@ export function ExportPanel({
               <Download className="h-4 w-4" />
             )}
             {exportingKind === "stems"
-              ? `Generando ZIP (${format.toUpperCase()})...`
-              : `Descargar pistas en ZIP (${format.toUpperCase()})`}
+              ? `${t.exportPanel.optionABtnBusy} (${format.toUpperCase()})...`
+              : `${t.exportPanel.optionABtnIdle} (${format.toUpperCase()})`}
           </Button>
         </div>
 
@@ -246,29 +244,34 @@ export function ExportPanel({
               </div>
               <div>
                 <span className="text-[10px] font-bold uppercase tracking-wider text-[#CA8A04] dark:text-[#FACC15]">
-                  Opción B
+                  {t.exportPanel.optionB}
                 </span>
                 <h4 className="text-base font-extrabold text-foreground">
-                  Descargar mezcla actual ({format.toUpperCase()})
+                  {t.exportPanel.optionBTitle} ({format.toUpperCase()})
                 </h4>
               </div>
             </div>
 
             <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-              Descargá <strong className="text-foreground">un solo archivo estéreo</strong>{" "}
-              con exactamente lo que está sonando ahora (Mute, Solo, volúmenes, paneo y Click
-              en {timeSignature} • {ACCENT_LABEL[clickAccent]}), con normalización automática
-              para evitar saturación.
+              {t.exportPanel.optionBDesc1}{" "}
+              <strong className="text-foreground">
+                {t.exportPanel.optionBDescStrong}
+              </strong>{" "}
+              {t.exportPanel.optionBDesc2} {timeSignature} • {accentLabel}
+              {t.exportPanel.optionBDesc3}
             </p>
 
             <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
               <span className="rounded-md bg-secondary px-2 py-0.5 font-medium text-foreground">
-                Activas:{" "}
-                {audibleLabels.length > 0 ? audibleLabels.join(", ") : "Ninguna (silencio)"}
+                {t.exportPanel.activeTracksLabel}{" "}
+                {audibleLabels.length > 0
+                  ? audibleLabels.join(", ")
+                  : t.exportPanel.noActiveTracks}
               </span>
               {pannedChannels.length > 0 && (
                 <span className="rounded-md bg-[#FACC15]/15 px-2 py-0.5 font-medium text-[#CA8A04] dark:text-[#FACC15]">
-                  Paneo activo en {pannedChannels.map((c) => c.label).join(", ")}
+                  {t.exportPanel.panActiveIn}{" "}
+                  {pannedChannels.map(trackName).join(", ")}
                 </span>
               )}
             </div>
@@ -287,8 +290,8 @@ export function ExportPanel({
               <Download className="h-4 w-4" />
             )}
             {exportingKind === "mix"
-              ? `Renderizando mezcla (${format.toUpperCase()})...`
-              : `Descargar mezcla actual (${format.toUpperCase()})`}
+              ? `${t.exportPanel.optionBBtnBusy} (${format.toUpperCase()})...`
+              : `${t.exportPanel.optionBBtnIdle} (${format.toUpperCase()})`}
           </Button>
         </div>
       </div>

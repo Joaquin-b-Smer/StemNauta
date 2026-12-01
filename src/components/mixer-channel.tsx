@@ -9,7 +9,8 @@ import {
   VolumeX,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
-import { cn, formatPanLabel } from "@/lib/utils";
+import { useLanguage } from "@/context/language-context";
+import { cn } from "@/lib/utils";
 import type { MixerChannelState, TrackId } from "@/types/stemnauta";
 
 interface MixerChannelProps {
@@ -46,9 +47,21 @@ export function MixerChannel({
   onToggleMute,
   onToggleSolo,
 }: MixerChannelProps) {
+  const { t } = useLanguage();
   const isAudible = anySolo ? channel.solo : !channel.muted;
   const volPct = Math.round(channel.volume * 100);
   const panRounded = Math.round(channel.pan);
+
+  const trackMeta = t.mixer.tracks[channel.id];
+  const displayLabel = trackMeta?.label ?? channel.label;
+  const displaySubtitle = trackMeta?.subtitle ?? channel.subtitle;
+
+  const panLabel =
+    panRounded === 0
+      ? t.mixer.panCenter
+      : panRounded < 0
+        ? `Pan: ${Math.abs(panRounded)}% ${t.mixer.panLeft}`
+        : `Pan: ${panRounded}% ${t.mixer.panRight}`;
 
   const panFillLeft = panRounded < 0 ? 50 + panRounded / 2 : 50;
   const panFillWidth = Math.abs(panRounded) / 2;
@@ -83,11 +96,10 @@ export function MixerChannel({
             </div>
             <div>
               <h3 className="text-sm font-extrabold tracking-tight text-foreground">
-                {channel.label}
+                {displayLabel}
               </h3>
               <span className="text-[10px] font-medium text-muted-foreground">
-                {channel.subtitle ??
-                  (channel.is_click ? "Metrónomo" : `${channel.export_name}.wav`)}
+                {displaySubtitle}
               </span>
             </div>
           </div>
@@ -96,7 +108,7 @@ export function MixerChannel({
             <button
               type="button"
               onClick={() => onToggleMute(channel.id)}
-              title={`Mutear ${channel.label}`}
+              title={`${t.mixer.channelMuteTitle} ${displayLabel}`}
               aria-pressed={channel.muted}
               className={cn(
                 "flex h-8 w-8 items-center justify-center rounded-lg border text-xs font-extrabold transition-all",
@@ -110,7 +122,7 @@ export function MixerChannel({
             <button
               type="button"
               onClick={() => onToggleSolo(channel.id)}
-              title={`Solo ${channel.label}`}
+              title={`${t.mixer.channelSoloTitle} ${displayLabel}`}
               aria-pressed={channel.solo}
               className={cn(
                 "flex h-8 w-8 items-center justify-center rounded-lg border text-xs font-extrabold transition-all",
@@ -149,12 +161,12 @@ export function MixerChannel({
             ) : (
               <VolumeX className="h-3.5 w-3.5 text-muted-foreground" />
             )}
-            Volumen
+            {t.mixer.channelVolume}
           </span>
           <button
             type="button"
             onClick={() => onChange(channel.id, { volume: 1.0 })}
-            title="Restablecer volumen al 100%"
+            title={t.mixer.channelResetVolTitle}
             className="font-mono text-xs font-bold tabular-nums text-foreground hover:text-[#FACC15]"
           >
             {volPct}%
@@ -171,7 +183,7 @@ export function MixerChannel({
             onChange(channel.id, { volume: Number(e.target.value) / 100 })
           }
           onDoubleClick={() => onChange(channel.id, { volume: 1.0 })}
-          aria-label={`Volumen de ${channel.label}`}
+          aria-label={`${t.mixer.channelVolume} ${displayLabel}`}
           className="stemnauta-slider w-full"
         />
       </div>
@@ -179,9 +191,7 @@ export function MixerChannel({
       {/* Stereo Pan Control (-100 L to +100 R) */}
       <div className="mt-3 space-y-2 rounded-xl border border-border/70 bg-background/60 p-3">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-bold text-foreground">
-            {formatPanLabel(panRounded)}
-          </span>
+          <span className="font-bold text-foreground">{panLabel}</span>
           <span className="font-mono text-[10px] font-semibold text-muted-foreground">
             L • C • R
           </span>
@@ -208,7 +218,7 @@ export function MixerChannel({
           value={panRounded}
           onChange={(e) => onChange(channel.id, { pan: Number(e.target.value) })}
           onDoubleClick={() => onChange(channel.id, { pan: 0 })}
-          aria-label={`Paneo estéreo de ${channel.label}`}
+          aria-label={`Pan ${displayLabel}`}
           className="stemnauta-slider w-full"
         />
 
@@ -223,7 +233,7 @@ export function MixerChannel({
                 : "border-border bg-card text-muted-foreground hover:border-[#FACC15]/50 hover:text-foreground"
             )}
           >
-            Solo Izq.
+            {t.mixer.panOnlyLeft}
           </button>
           <button
             type="button"
@@ -235,7 +245,7 @@ export function MixerChannel({
                 : "border-border bg-card text-muted-foreground hover:border-[#FACC15]/50 hover:text-foreground"
             )}
           >
-            Centro
+            {t.mixer.panCenterBtn}
           </button>
           <button
             type="button"
@@ -247,7 +257,7 @@ export function MixerChannel({
                 : "border-border bg-card text-muted-foreground hover:border-[#FACC15]/50 hover:text-foreground"
             )}
           >
-            Solo Der.
+            {t.mixer.panOnlyRight}
           </button>
         </div>
       </div>

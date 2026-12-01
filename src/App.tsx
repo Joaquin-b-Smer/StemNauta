@@ -26,6 +26,7 @@ import { ExportPanel } from "@/components/export-panel";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
+import { useLanguage } from "@/context/language-context";
 import { formatBytes } from "@/lib/utils";
 import { StemAudioEngine } from "@/lib/audio-engine";
 import {
@@ -106,6 +107,7 @@ function buildAutoZonesFromMetronome(
 }
 
 export function App() {
+  const { language, t } = useLanguage();
   const [isDark, setIsDark] = React.useState<boolean>(() => {
     const saved = localStorage.getItem("stemnauta-theme");
     return saved ? saved === "dark" : true;
@@ -881,12 +883,12 @@ export function App() {
 
       setLastExportMessage(
         kind === "stems"
-          ? `¡Listo! Se descargó el ZIP con las 5 pistas + Click en ${exportFormat.toUpperCase()} estéreo: ${savedName}`
-          : `¡Listo! Se descargó tu mezcla actual normalizada en ${exportFormat.toUpperCase()} estéreo: ${savedName}`
+          ? `${t.hero.exportDoneZipPrefix} ${exportFormat.toUpperCase()} ${t.hero.exportStereoWord} ${savedName}`
+          : `${t.hero.exportDoneMixPrefix} ${exportFormat.toUpperCase()} ${t.hero.exportStereoWord} ${savedName}`
       );
     } catch (err) {
       setExportError(
-        err instanceof Error ? err.message : "Error al exportar el audio."
+        err instanceof Error ? err.message : t.hero.exportGenericErr
       );
     } finally {
       setExportingKind(null);
@@ -933,37 +935,34 @@ export function App() {
                 <div className="lg:col-span-6">
                   <div className="inline-flex items-center gap-2 rounded-full border border-[#FACC15]/35 bg-[#FACC15]/10 px-3.5 py-1 text-xs font-semibold text-[#A16207] dark:text-[#FACC15]">
                     <Sparkles className="h-3.5 w-3.5" />
-                    Familia JoApps • 100% Web sin instalar nada (GPU + CPU)
+                    {capabilities?.isDesktopNative ? t.hero.pillDesktop : t.hero.pillWeb}
                   </div>
 
                   <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-foreground sm:text-5xl sm:leading-[1.1]">
-                    Separá tu canción en{" "}
+                    {t.hero.titleBefore}{" "}
                     <span className="text-[#EAB308] dark:text-[#FACC15]">
-                      5 pistas reales
+                      {t.hero.titleHighlight}
                     </span>{" "}
-                    con metrónomo inteligente
+                    {t.hero.titleAfter}
                   </h1>
 
                   <p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">
                     <strong className="text-foreground">
-                      Tu música nunca sale de tu equipo.
+                      {t.hero.descStrong}
                     </strong>{" "}
-                    Separá Voz, Batería, Bajo, Guitarra y Otros (Piano, sintes y efectos) con
-                    Demucs acelerado en tu GPU (WebGPU) + CPU en el navegador, detectá tempo
-                    variable y compás (4/4, 3/4, 6/8), practicá a otra velocidad sin cambiar
-                    el tono y descargá el ZIP o tu mezcla exacta.
+                    {t.hero.descRest}
                   </p>
 
                   <div className="mt-6 flex flex-wrap gap-2.5 text-xs font-medium text-muted-foreground">
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
                       <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                      Tu música nunca sale de tu equipo
+                      {t.hero.badgePrivacy}
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
                       <Lock className="h-4 w-4 text-[#FACC15]" />
                       {capabilities?.isDesktopNative
-                        ? "App de Escritorio • Motor C++ Nativo"
-                        : "Sin instalar nada • Sin servidor"}
+                        ? t.hero.badgeDesktop
+                        : t.hero.badgeNoInstall}
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
                       {capabilities?.webgpuSupported ? (
@@ -971,7 +970,7 @@ export function App() {
                       ) : (
                         <Cpu className="h-4 w-4 text-[#FACC15]" />
                       )}
-                      {capabilities?.deviceInfo.label ?? "Detectando GPU/CPU..."}
+                      {capabilities?.deviceInfo.label ?? t.hero.detectingDevice}
                     </span>
                   </div>
 
@@ -979,11 +978,10 @@ export function App() {
                     <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-3.5 text-xs">
                       <div className="min-w-0 flex-1">
                         <p className="font-bold text-foreground">
-                          ¿Querés procesar aún más rápido en tu PC o laptop?
+                          {t.hero.winCtaTitle}
                         </p>
                         <p className="mt-0.5 text-[11px] text-muted-foreground">
-                          La app instalable de Windows usa motor nativo C++ AVX2 + GPU (hasta
-                          2×–3× más rápida en laptops y PCs, 100% offline y sin instalar Python).
+                          {t.hero.winCtaDesc}
                         </p>
                       </div>
                       <a
@@ -993,7 +991,7 @@ export function App() {
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#FACC15] px-3.5 py-2 text-xs font-extrabold text-[#0A0A0A] shadow-sm transition-colors hover:bg-[#EAB308]"
                       >
                         <Download className="h-3.5 w-3.5" />
-                        Descargar para Windows
+                        {t.hero.winCtaBtn}
                       </a>
                     </div>
                   )}
@@ -1024,21 +1022,14 @@ export function App() {
                     <div className="mt-4 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/[0.06] p-3.5">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-xs font-extrabold text-foreground">
-                          Separación fija en 5 pistas + Metrónomo Click
+                          {t.hero.fixedStemsTitle}
                         </span>
                         <Badge variant="default" className="text-[10px]">
                           Demucs 6s WebGPU
                         </Badge>
                       </div>
                       <div className="mt-2 flex flex-wrap gap-1.5">
-                        {[
-                          "Voz",
-                          "Batería",
-                          "Bajo",
-                          "Guitarra",
-                          "Otros (Piano, sintes, FX)",
-                          "Click inteligente",
-                        ].map((stem) => (
+                        {t.hero.stemsChips.map((stem) => (
                           <span
                             key={stem}
                             className="rounded-lg border border-border bg-card px-2 py-0.5 text-[11px] font-semibold text-foreground"
@@ -1054,7 +1045,7 @@ export function App() {
                       <div className="mt-3 rounded-xl border border-border bg-secondary/40 p-3">
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                           <span className="font-bold text-foreground">
-                            Recursos de tu equipo:
+                            {t.hero.resourcesLabel}
                           </span>
                           <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
                             <button
@@ -1067,8 +1058,8 @@ export function App() {
                               }`}
                             >
                               {capabilities.webgpuSupported
-                                ? "GPU WebGPU + CPU"
-                                : "Automático (CPU)"}
+                                ? t.hero.modeAutoGpu
+                                : t.hero.modeAutoCpu}
                             </button>
                             <button
                               type="button"
@@ -1079,24 +1070,28 @@ export function App() {
                                   : "text-muted-foreground hover:text-foreground"
                               }`}
                             >
-                              Solo CPU ({capabilities.activeCpuThreads}{" "}
-                              {capabilities.activeCpuThreads === 1 ? "hilo" : "hilos"})
+                              {t.hero.modeCpuOnly} ({capabilities.activeCpuThreads}{" "}
+                              {capabilities.activeCpuThreads === 1
+                                ? t.hero.threadSingular
+                                : t.hero.threadPlural}
+                              )
                             </button>
                           </div>
                         </div>
                         <p className="mt-1.5 text-[11px] text-muted-foreground">
                           {computeMode === "auto" && capabilities.webgpuSupported ? (
                             <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                              GPU detectada:{" "}
+                              {t.hero.gpuDetectedPrefix}{" "}
                               <strong>{capabilities.adapterName ?? "WebGPU"}</strong> + CPU (
-                              {capabilities.cpuCores} núcleos) — separación rápida en 1 sola
-                              pasada.
+                              {capabilities.cpuCores} {t.hero.gpuDetectedSuffix}
                             </span>
                           ) : (
                             <span>
-                              Usando CPU local con {capabilities.activeCpuThreads}{" "}
-                              {capabilities.activeCpuThreads === 1 ? "hilo" : "hilos"} WASM
-                              SIMD (respaldo automático si no hay WebGPU).
+                              {t.hero.cpuFallbackDescPrefix} {capabilities.activeCpuThreads}{" "}
+                              {capabilities.activeCpuThreads === 1
+                                ? t.hero.threadSingular
+                                : t.hero.threadPlural}{" "}
+                              {t.hero.cpuFallbackDescSuffix}
                             </span>
                           )}
                         </p>
@@ -1104,7 +1099,9 @@ export function App() {
                         {/* Speed & Turbo Parallel Engine controls */}
                         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2.5 text-[11px]">
                           <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-foreground">Velocidad:</span>
+                            <span className="font-bold text-foreground">
+                              {t.hero.speedLabel}
+                            </span>
                             <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
                               <button
                                 type="button"
@@ -1115,7 +1112,7 @@ export function App() {
                                     : "text-muted-foreground hover:text-foreground"
                                 }`}
                               >
-                                Rápido
+                                {t.hero.speedFast}
                               </button>
                               <button
                                 type="button"
@@ -1126,7 +1123,7 @@ export function App() {
                                     : "text-muted-foreground hover:text-foreground"
                                 }`}
                               >
-                                Estudio
+                                {t.hero.speedStudio}
                               </button>
                             </div>
                           </div>
@@ -1140,10 +1137,10 @@ export function App() {
                                   ? "border-[#FACC15]/50 bg-[#FACC15]/15 text-[#CA8A04] dark:text-[#FACC15]"
                                   : "border-border bg-card text-muted-foreground hover:text-foreground"
                               }`}
-                              title="Procesa distintos bloques en tu GPU y CPU al mismo tiempo (+30% a +45% más rápido en canciones de >25s)"
+                              title={t.hero.turboTitle}
                             >
                               <Zap className="h-3 w-3" />
-                              Turbo GPU+CPU: {turboDualEngine ? "ON" : "OFF"}
+                              {t.hero.turboLabel} {turboDualEngine ? "ON" : "OFF"}
                             </button>
                           )}
                         </div>
@@ -1155,13 +1152,13 @@ export function App() {
                         <HardDrive className="h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
                         {capabilities?.modelCached ? (
                           <span className="font-medium text-emerald-700 dark:text-emerald-400">
-                            Modelo Demucs guardado en caché local • Listo 100% offline
+                            {t.hero.modelCached}
                           </span>
                         ) : (
                           <span>
-                            Primera vez: descarga única del modelo Demucs (~
-                            {capabilities?.approxModelMb ?? 109} MB), luego queda guardado en
-                            tu equipo
+                            {t.hero.modelFirstTimeBefore}
+                            {capabilities?.approxModelMb ?? 109}{" "}
+                            {t.hero.modelFirstTimeAfter}
                           </span>
                         )}
                       </span>
@@ -1170,10 +1167,7 @@ export function App() {
                     {wasmBlocked && (
                       <div className="mt-3 flex items-start gap-2 rounded-xl border border-red-500/35 bg-red-500/10 p-3 text-xs text-red-500">
                         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                        <span>
-                          Tu navegador no soporta WebAssembly. Actualizá Chrome, Edge,
-                          Firefox o Safari.
-                        </span>
+                        <span>{t.hero.wasmBlocked}</span>
                       </div>
                     )}
 
@@ -1195,12 +1189,12 @@ export function App() {
                         {processing ? (
                           <>
                             <Loader2 className="h-4 w-4 animate-spin" />
-                            Procesando en tu equipo...
+                            {t.hero.startBtnProcessing}
                           </>
                         ) : (
                           <>
                             <AudioWaveform className="h-4 w-4" />
-                            Separar en 5 pistas y detectar metrónomo
+                            {t.hero.startBtnIdle}
                             <ArrowRight className="h-4 w-4" />
                           </>
                         )}
@@ -1215,7 +1209,7 @@ export function App() {
                         className="w-full border-[#FACC15]/35 text-xs font-bold hover:border-[#FACC15] hover:bg-[#FACC15]/10"
                       >
                         <Music className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
-                        Probar ahora con audio de ejemplo corto (8 seg • 120 BPM)
+                        {t.hero.demoBtn}
                       </Button>
                     </div>
                   </Card>
@@ -1229,28 +1223,7 @@ export function App() {
         {view === "upload" && (
           <section className="mx-auto max-w-7xl px-4 pt-10 sm:px-6 lg:px-8">
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                {
-                  step: "Paso 1",
-                  title: "Subí tu canción",
-                  desc: "Compatible con MP3, WAV, FLAC y M4A. Tu música nunca sale de tu equipo.",
-                },
-                {
-                  step: "Paso 2",
-                  title: "GPU WebGPU + CPU",
-                  desc: "Demucs 6s optimizado para WebGPU separa las 5 pistas en una sola pasada local.",
-                },
-                {
-                  step: "Paso 3",
-                  title: "Mezclar + Click + Pan",
-                  desc: "Tempo variable por zonas, modo tema viejo, TAP manual, velocidad sin alterar tono y Pan L/R.",
-                },
-                {
-                  step: "Paso 4",
-                  title: "Descargar ZIP o Mezcla",
-                  desc: "Exportá las 5 pistas + Click en ZIP o tu mezcla normalizada en WAV o MP3 estéreo.",
-                },
-              ].map((item) => (
+              {t.hero.steps.map((item) => (
                 <Card
                   key={item.step}
                   className="p-5 transition-all duration-200 hover:-translate-y-0.5 hover:border-[#FACC15]/60"
@@ -1289,11 +1262,13 @@ export function App() {
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="local" className="py-1 text-xs">
                   <CheckCircle2 className="h-3.5 w-3.5" />
-                  5 pistas separadas en tu equipo en {sessionResult.elapsedSeconds}s
+                  {t.hero.mixerSummaryDone} {sessionResult.elapsedSeconds}s
                 </Badge>
                 <Badge variant="outline" className="py-1 text-xs">
                   <Disc3 className="h-3.5 w-3.5 text-[#FACC15]" />
-                  Paso {currentStep} de 4 • Mezclador y Exportación Estéreo
+                  {language === "en"
+                    ? `Step ${currentStep} of 4 • Mixer & Stereo Export`
+                    : `Paso ${currentStep} de 4 • Mezclador y Exportación Estéreo`}
                 </Badge>
               </div>
 
@@ -1308,12 +1283,14 @@ export function App() {
                   {exportingKind === "stems" ? (
                     <>
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Armando ZIP...
+                      {language === "en" ? "Building ZIP..." : "Armando ZIP..."}
                     </>
                   ) : (
                     <>
                       <Download className="h-4 w-4" />
-                      Descargar ZIP (5 pistas + Click)
+                      {language === "en"
+                        ? "Download ZIP (5 stems + Click)"
+                        : "Descargar ZIP (5 pistas + Click)"}
                     </>
                   )}
                 </Button>
@@ -1326,7 +1303,7 @@ export function App() {
                   className="border-[#FACC15]/40 hover:border-[#FACC15] hover:bg-[#FACC15]/10"
                 >
                   <PlusCircle className="h-4 w-4 text-[#CA8A04] dark:text-[#FACC15]" />
-                  Cargar otra canción
+                  {t.hero.newSongBtn}
                 </Button>
               </div>
             </div>

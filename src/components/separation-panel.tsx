@@ -10,6 +10,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { useLanguage } from "@/context/language-context";
 import { formatEta } from "@/lib/utils";
 import type { DeviceInfo } from "@/types/stemnauta";
 import type { SeparationProgressEvent } from "@/lib/separateInBrowser";
@@ -27,26 +28,32 @@ export function SeparationPanel({
   device,
   onCancel,
 }: SeparationPanelProps) {
+  const { t } = useLanguage();
   const pct = Math.max(1, Math.min(100, Math.round(progress.percent)));
   const isPhase1 = progress.phase === "downloading" || progress.downloadingModel;
   const isGpu =
     progress.backend === "webgpu" ||
     (progress.backend === undefined && Boolean(device?.is_gpu));
 
+  const threadWord =
+    (progress.cpuThreads ?? 1) === 1
+      ? t.hero.threadSingular
+      : t.hero.threadPlural;
+
   const engineLabel = isGpu
     ? progress.adapterName && progress.adapterName !== "GPU WebGPU"
       ? `GPU WebGPU (${progress.adapterName}) + CPU`
       : "GPU WebGPU + CPU"
     : progress.cpuThreads
-      ? `CPU Multihilo (${progress.cpuThreads} ${progress.cpuThreads === 1 ? "hilo" : "hilos"})`
-      : device?.label ?? "CPU local";
+      ? `CPU (${progress.cpuThreads} ${threadWord})`
+      : device?.label ?? "CPU";
 
   const modelBadgeText =
     progress.modelProfile === "webgpu-fp32"
-      ? "Modelo Demucs 6s WebGPU FP32"
+      ? "1. Demucs 6s WebGPU FP32"
       : progress.modelProfile === "wasm"
-        ? "Modelo Demucs 6s CPU WASM"
-        : "Modelo Demucs 6s WebGPU FP16";
+        ? "1. Demucs 6s CPU WASM"
+        : "1. Demucs 6s WebGPU FP16";
   const modelApproxMb = progress.modelApproxMb ?? 109;
 
   return (
@@ -64,19 +71,18 @@ export function SeparationPanel({
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-lg font-extrabold tracking-tight text-foreground">
                 {isPhase1
-                  ? `Descargando modelo Demucs... ${pct}%`
-                  : `Separando en 5 pistas... ${pct}%`}
+                  ? `${t.separation.downloadingTitle} ${pct}%`
+                  : `${t.separation.separatingTitle} ${pct}%`}
               </h2>
               <Badge variant="beta" className="text-[11px]">
-                5 pistas + Click
+                {t.separation.badgeStems}
               </Badge>
             </div>
             <p className="mt-0.5 text-xs text-muted-foreground">
-              Archivo: <strong className="text-foreground">{filename}</strong> •{" "}
+              {t.separation.fileLabel}{" "}
+              <strong className="text-foreground">{filename}</strong> •{" "}
               <span>
-                {isPhase1
-                  ? "Fase 1 de 2 • Descarga única inicial"
-                  : "Fase 2 de 2 • Procesamiento local en tu equipo"}
+                {isPhase1 ? t.separation.phase1Desc : t.separation.phase2Desc}
               </span>
             </p>
           </div>
@@ -99,7 +105,7 @@ export function SeparationPanel({
             className="h-8 border-red-500/35 text-xs font-bold text-red-500 hover:border-red-500 hover:bg-red-500/10"
           >
             <X className="h-3.5 w-3.5" />
-            Cancelar
+            {t.separation.cancelBtn}
           </Button>
         </div>
       </div>
@@ -120,9 +126,9 @@ export function SeparationPanel({
         <span>
           {isGpu
             ? progress.turboActive
-              ? `Modo Turbo simultáneo: tu GPU (${progress.adapterName ?? "WebGPU"}) y tu CPU (${progress.cpuThreads ?? 4} hilos) están separando bloques en paralelo al mismo tiempo.`
-              : `Usando tu GPU (${progress.adapterName ?? "WebGPU"}) para la red neuronal Demucs + tu CPU para mezcla, overlap y metrónomo.`
-            : `Usando tu CPU (${progress.cpuThreads ?? 1} ${(progress.cpuThreads ?? 1) === 1 ? "hilo" : "hilos"} WASM SIMD) en modo compatible local.`}
+              ? `${t.separation.turboBannerBefore}${progress.adapterName ?? "WebGPU"}${t.separation.turboBannerMid}${progress.cpuThreads ?? 4} ${t.separation.turboBannerAfter}`
+              : `${t.separation.gpuBannerBefore}${progress.adapterName ?? "WebGPU"}${t.separation.gpuBannerAfter}`
+            : `${t.separation.cpuBannerBefore}${progress.cpuThreads ?? 1} ${threadWord} ${t.separation.cpuBannerAfter}`}
         </span>
       </div>
 
@@ -135,7 +141,8 @@ export function SeparationPanel({
               : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
           }`}
         >
-          {modelBadgeText} {isPhase1 ? "Descargando..." : "Listo"}
+          {modelBadgeText}{" "}
+          {isPhase1 ? t.separation.step1Downloading : t.separation.step1Ready}
         </div>
         <div
           className={`rounded-xl border px-3 py-2 font-semibold ${
@@ -144,7 +151,8 @@ export function SeparationPanel({
               : "border-border bg-secondary/40 text-muted-foreground"
           }`}
         >
-          2. Separación 5 pistas {!isPhase1 ? `(${pct}%)` : "En espera"}
+          {t.separation.step2Label}{" "}
+          {!isPhase1 ? `(${pct}%)` : t.separation.step2Waiting}
         </div>
       </div>
 
@@ -173,7 +181,7 @@ export function SeparationPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-muted-foreground">
           <span className="inline-flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
-            Tiempo estimado restante:{" "}
+            {t.separation.etaLabel}{" "}
             <strong className="text-foreground">
               {formatEta(progress.etaSeconds)}
             </strong>
@@ -181,16 +189,19 @@ export function SeparationPanel({
 
           <span className="inline-flex items-center gap-1.5 font-medium text-emerald-700 dark:text-emerald-400">
             <ShieldCheck className="h-3.5 w-3.5" />
-            Tu música nunca sale de tu equipo.
+            {t.separation.privacyNote}
           </span>
         </div>
       </div>
 
       {isPhase1 && (
         <div className="mt-5 rounded-xl border border-[#FACC15]/30 bg-[#FACC15]/10 px-4 py-3 text-xs leading-relaxed text-foreground/90">
-          <strong>Descarga única inicial (~{modelApproxMb} MB):</strong> el modelo Demucs
-          optimizado para tu GPU/CPU se guarda en tu navegador (IndexedDB). Las próximas
-          canciones no vuelven a descargarlo y funcionan <strong>100% offline</strong>.
+          <strong>
+            {t.separation.cacheNoteStrongBefore}
+            {modelApproxMb} {t.separation.cacheNoteStrongAfter}
+          </strong>{" "}
+          {t.separation.cacheNoteMid}{" "}
+          <strong>{t.separation.cacheNoteOffline}</strong>.
         </div>
       )}
     </Card>

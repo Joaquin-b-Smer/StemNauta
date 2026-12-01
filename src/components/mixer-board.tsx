@@ -19,6 +19,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { MixerChannel } from "@/components/mixer-channel";
+import { useLanguage } from "@/context/language-context";
 import { cn } from "@/lib/utils";
 import type {
   ClickAccent,
@@ -65,46 +66,16 @@ interface MixerBoardProps {
   onToggleSolo: (id: TrackId) => void;
 }
 
-const CLICK_OPTIONS: { id: ClickSound; label: string; desc: string }[] = [
-  { id: "palito", label: "Palito", desc: "Madera clásico" },
-  { id: "campana", label: "Campana en el 1", desc: "Cencerro + palito" },
-  { id: "shaker", label: "Shaker", desc: "Shaker rítmico" },
-];
-
+const CLICK_IDS: ClickSound[] = ["palito", "campana", "shaker"];
 const METER_OPTIONS: TimeSignature[] = ["4/4", "3/4", "6/8"];
+const ACCENT_IDS: ClickAccent[] = ["accented", "flat", "downbeat_only"];
 
-const ACCENT_OPTIONS: { id: ClickAccent; label: string; desc: string }[] = [
-  { id: "accented", label: "Acentuado", desc: "Tiempo 1 distinto" },
-  { id: "flat", label: "Sin acentuación", desc: "Todos iguales" },
-  { id: "downbeat_only", label: "Solo tiempo 1", desc: "Un golpe por compás" },
-];
-
-const PRESET_BUTTONS: {
-  id: MixerPreset;
-  label: string;
-  subtitle: string;
-  icon: typeof MicOff;
-}[] = [
-  { id: "karaoke", label: "Karaoke", subtitle: "Mutea Voz", icon: MicOff },
-  {
-    id: "drums",
-    label: "Practicar Batería",
-    subtitle: "Mutea Batería",
-    icon: Drum,
-  },
-  { id: "bass", label: "Practicar Bajo", subtitle: "Mutea Bajo", icon: Music2 },
-  {
-    id: "guitar",
-    label: "Practicar Guitarra",
-    subtitle: "Mutea Guitarra",
-    icon: Guitar,
-  },
-  {
-    id: "full",
-    label: "Mezcla completa",
-    subtitle: "Todo al 100%",
-    icon: Sliders,
-  },
+const PRESET_ICONS: { id: MixerPreset; icon: typeof MicOff }[] = [
+  { id: "karaoke", icon: MicOff },
+  { id: "drums", icon: Drum },
+  { id: "bass", icon: Music2 },
+  { id: "guitar", icon: Guitar },
+  { id: "full", icon: Sliders },
 ];
 
 export function MixerBoard({
@@ -141,6 +112,7 @@ export function MixerBoard({
   onToggleMute,
   onToggleSolo,
 }: MixerBoardProps) {
+  const { t } = useLanguage();
   const anySolo = channels.some((c) => c.solo);
   const clickChannel = channels.find((c) => c.id === "click");
   const clickEnabled = clickChannel ? !clickChannel.muted : false;
@@ -153,23 +125,23 @@ export function MixerBoard({
           <div className="flex items-center gap-2">
             <Sparkles className="h-4 w-4 text-[#CA8A04] dark:text-[#FACC15]" />
             <h3 className="text-sm font-extrabold text-foreground">
-              Accesos rápidos de práctica
+              {t.mixer.presetsTitle}
             </h3>
           </div>
           <span className="text-[11px] text-muted-foreground">
-            Lo que escuchás en el mezclador es exactamente lo que descargás
+            {t.mixer.presetsHint}
           </span>
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-          {PRESET_BUTTONS.map((preset) => {
-            const Icon = preset.icon;
-            const isActive = activePreset === preset.id;
+          {PRESET_ICONS.map(({ id, icon: Icon }) => {
+            const presetText = t.mixer.presets[id];
+            const isActive = activePreset === id;
             return (
               <button
-                key={preset.id}
+                key={id}
                 type="button"
-                onClick={() => onApplyPreset(preset.id)}
+                onClick={() => onApplyPreset(id)}
                 className={cn(
                   "flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all",
                   isActive
@@ -179,7 +151,7 @@ export function MixerBoard({
               >
                 <div className="flex items-center gap-1.5">
                   <Icon className="h-3.5 w-3.5 shrink-0" />
-                  <span className="text-xs font-extrabold">{preset.label}</span>
+                  <span className="text-xs font-extrabold">{presetText.label}</span>
                 </div>
                 <span
                   className={cn(
@@ -187,7 +159,7 @@ export function MixerBoard({
                     isActive ? "text-[#0A0A0A]/80" : "text-muted-foreground"
                   )}
                 >
-                  {preset.subtitle}
+                  {presetText.subtitle}
                 </span>
               </button>
             );
@@ -201,10 +173,10 @@ export function MixerBoard({
           <div className="flex flex-wrap items-center gap-2">
             <Timer className="h-4 w-4 text-emerald-500" />
             <h3 className="text-sm font-extrabold text-foreground">
-              Metrónomo inteligente
+              {t.mixer.metronomeTitle}
             </h3>
             <Badge variant="local" className="text-[11px]">
-              Compás detectado: {detectedTimeSignature}
+              {t.mixer.detectedMeter} {detectedTimeSignature}
             </Badge>
           </div>
 
@@ -225,16 +197,16 @@ export function MixerBoard({
                   clickEnabled ? "bg-emerald-500" : "bg-muted-foreground/50"
                 )}
               />
-              {clickEnabled ? "Click Activo" : "Click Desactivado"}
+              {clickEnabled ? t.mixer.clickActive : t.mixer.clickOff}
             </button>
           )}
         </div>
 
         <div className="mt-4 grid gap-4 lg:grid-cols-12">
-          {/* Compás (manual override) */}
+          {/* Compás */}
           <div className="lg:col-span-3">
             <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              Compás
+              {t.mixer.meterHeading}
             </label>
             <div className="grid grid-cols-3 gap-1.5">
               {METER_OPTIONS.map((m) => {
@@ -259,7 +231,7 @@ export function MixerBoard({
                         selected ? "text-[#0A0A0A]/80" : "text-muted-foreground"
                       )}
                     >
-                      {isDetected ? "Detectado" : "Manual"}
+                      {isDetected ? t.mixer.detectedWord : t.mixer.manualWord}
                     </span>
                   </button>
                 );
@@ -270,16 +242,17 @@ export function MixerBoard({
           {/* Sonido del Click */}
           <div className="lg:col-span-4">
             <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              Sonido del click
+              {t.mixer.clickSoundHeading}
             </label>
             <div className="grid grid-cols-3 gap-1.5">
-              {CLICK_OPTIONS.map((opt) => {
-                const selected = clickSound === opt.id;
+              {CLICK_IDS.map((id) => {
+                const opt = t.mixer.clickSounds[id];
+                const selected = clickSound === id;
                 return (
                   <button
-                    key={opt.id}
+                    key={id}
                     type="button"
-                    onClick={() => onClickSoundChange(opt.id)}
+                    onClick={() => onClickSoundChange(id)}
                     className={cn(
                       "flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition-all",
                       selected
@@ -288,7 +261,7 @@ export function MixerBoard({
                     )}
                   >
                     <span className="inline-flex items-center gap-1 text-xs font-bold text-foreground">
-                      {opt.id === "campana" && (
+                      {id === "campana" && (
                         <Bell className="h-3 w-3 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
                       )}
                       {opt.label}
@@ -305,16 +278,17 @@ export function MixerBoard({
           {/* Acentuación del Click */}
           <div className="lg:col-span-5">
             <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
-              Acentuación del click
+              {t.mixer.clickAccentHeading}
             </label>
             <div className="grid grid-cols-3 gap-1.5">
-              {ACCENT_OPTIONS.map((opt) => {
-                const selected = clickAccent === opt.id;
+              {ACCENT_IDS.map((id) => {
+                const opt = t.mixer.clickAccents[id];
+                const selected = clickAccent === id;
                 return (
                   <button
-                    key={opt.id}
+                    key={id}
                     type="button"
-                    onClick={() => onClickAccentChange(opt.id)}
+                    onClick={() => onClickAccentChange(id)}
                     className={cn(
                       "flex flex-col items-start rounded-xl border px-2.5 py-2 text-left transition-all",
                       selected
@@ -340,7 +314,7 @@ export function MixerBoard({
           <div className="mt-4 flex items-center gap-3 border-t border-border/60 pt-3.5">
             <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-muted-foreground">
               <Volume2 className="h-4 w-4 text-emerald-500" />
-              Volumen del Click
+              {t.mixer.clickVolumeLabel}
             </span>
             <input
               type="range"
@@ -353,7 +327,7 @@ export function MixerBoard({
                   volume: Number(e.target.value) / 100,
                 })
               }
-              aria-label="Volumen del metrónomo click"
+              aria-label={t.mixer.clickVolumeLabel}
               className="stemnauta-slider flex-1"
             />
             <span className="w-10 text-right font-mono text-xs font-bold tabular-nums text-foreground">
@@ -365,7 +339,6 @@ export function MixerBoard({
         {/* Dynamic Drift / Vintage Mode + Manual Spacebar TAP Tempo Row */}
         <div className="mt-4 space-y-2.5 border-t border-border/60 pt-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Modo tema viejo / sin metrónomo */}
             <button
               type="button"
               disabled={switchingMetronomeMode || tapApplying}
@@ -382,7 +355,7 @@ export function MixerBoard({
               ) : (
                 <Disc3 className="h-3.5 w-3.5" />
               )}
-              <span>Modo tema viejo / sin metrónomo</span>
+              <span>{t.mixer.vintageModeBtn}</span>
               <span
                 className={cn(
                   "rounded-md px-1.5 py-0.5 text-[10px] font-extrabold",
@@ -391,19 +364,18 @@ export function MixerBoard({
                     : "bg-secondary text-muted-foreground"
                 )}
               >
-                {vintageActive ? "ACTIVO" : "OFF"}
+                {vintageActive ? t.mixer.activeTag : "OFF"}
               </span>
             </button>
 
-            {/* TAP Manual (Barra Espaciadora) */}
             <div className="flex flex-wrap items-center gap-2">
               {(metronomeMode === "tap" || metronomeMode === "custom") &&
                 !tapCaptureActive && (
                   <>
                     <Badge variant="local" className="py-1 text-[11px]">
                       {metronomeMode === "tap"
-                        ? "TAP manual activo"
-                        : "Ajuste manual activo"}
+                        ? t.mixer.tapActiveBadge
+                        : t.mixer.customActiveBadge}
                     </Badge>
                     <button
                       type="button"
@@ -411,7 +383,7 @@ export function MixerBoard({
                       className="inline-flex items-center gap-1 rounded-xl border border-border bg-background/80 px-2.5 py-1.5 text-xs font-semibold text-muted-foreground transition-colors hover:border-[#FACC15]/50 hover:text-foreground"
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
-                      Restablecer detección automática
+                      {t.mixer.restoreAutoBtn}
                     </button>
                   </>
                 )}
@@ -424,25 +396,24 @@ export function MixerBoard({
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[#FACC15]/45 bg-[#FACC15]/10 px-3 py-2 text-xs font-bold text-[#A16207] transition-all hover:border-[#FACC15] hover:bg-[#FACC15]/20 dark:text-[#FACC15]"
                 >
                   <Hand className="h-3.5 w-3.5" />
-                  TAP Manual (Espacio)
+                  {t.mixer.tapBtn}
                 </button>
               )}
             </div>
           </div>
 
-          {/* Active Manual TAP Capture Strip */}
           {tapCaptureActive && (
             <div className="flex flex-col justify-between gap-3 rounded-xl border border-[#FACC15] bg-[#FACC15]/10 p-3 sm:flex-row sm:items-center">
               <div className="space-y-0.5">
                 <p className="text-xs font-extrabold text-foreground">
-                  Tocá la barra espaciadora (o el botón TAP) marcando el pulso del tema
+                  {t.mixer.tapPromptTitle}
                 </p>
                 <p className="text-[11px] text-muted-foreground">
                   {tapCount === 0
-                    ? "Podés reproducir la canción y tocar Espacio en cada golpe para ajustar tempo y fase exactos."
+                    ? t.mixer.tapPromptZero
                     : tapPreviewBpm
-                      ? `${tapCount} golpes registrados • Tempo medido: ${tapPreviewBpm.toFixed(1)} BPM`
-                      : `${tapCount} golpe registrado • Seguí tocando Espacio (mín. 2 golpes)`}
+                      ? `${tapCount} ${t.mixer.tapPromptManyPrefix} ${tapPreviewBpm.toFixed(1)} BPM`
+                      : t.mixer.tapPromptOne}
                 </p>
               </div>
 
@@ -467,7 +438,7 @@ export function MixerBoard({
                   ) : (
                     <Check className="h-3.5 w-3.5" />
                   )}
-                  Aplicar TAP
+                  {t.mixer.applyTapBtn}
                 </button>
 
                 <button
@@ -476,7 +447,7 @@ export function MixerBoard({
                   className="inline-flex items-center gap-1 rounded-xl border border-border bg-card px-2.5 py-2 text-xs font-semibold text-muted-foreground hover:text-foreground"
                 >
                   <X className="h-3.5 w-3.5" />
-                  Cancelar
+                  {t.mixer.cancelBtn}
                 </button>
               </div>
             </div>
@@ -492,29 +463,32 @@ export function MixerBoard({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 className="text-base font-extrabold tracking-tight text-foreground">
-            Mezclador multipista (5 pistas + Click) con Paneo Estéreo (L / R)
+            {t.mixer.boardTitle}
           </h3>
           <p className="text-xs text-muted-foreground">
-            Ajustá Mute, Solo, Volumen y Paneo en tiempo real. Doble clic en un control
-            para restablecerlo.
+            {t.mixer.boardSubtitle}
           </p>
         </div>
         {anySolo && (
           <Badge variant="default" className="text-xs">
-            Modo Solo activo
+            {t.mixer.soloActiveBadge}
           </Badge>
         )}
       </div>
 
-      {/* Master Volume Bar ("Volumen general — Pista total") */}
+      {/* Master Volume Bar ("Volumen general — Pista total", independent from Click) */}
       <Card className="p-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="flex items-center gap-2.5 sm:min-w-[235px]">
             <button
               type="button"
               onClick={onToggleMasterMute}
-              title={masterMuted ? "Activar sonido general" : "Silenciar pista total"}
-              aria-label={masterMuted ? "Activar sonido general" : "Silenciar pista total"}
+              title={
+                masterMuted ? t.mixer.masterUnmuteTitle : t.mixer.masterMuteTitle
+              }
+              aria-label={
+                masterMuted ? t.mixer.masterUnmuteTitle : t.mixer.masterMuteTitle
+              }
               className={cn(
                 "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors",
                 masterMuted || masterVolume === 0
@@ -530,10 +504,10 @@ export function MixerBoard({
             </button>
             <div>
               <span className="block text-xs font-extrabold text-foreground">
-                Volumen general (Pista total)
+                {t.mixer.masterTitle}
               </span>
               <span className="block text-[11px] text-muted-foreground">
-                Controla las 5 pistas musicales (sin afectar el Click)
+                {t.mixer.masterSubtitle}
               </span>
             </div>
           </div>
@@ -554,8 +528,8 @@ export function MixerBoard({
                 if (masterMuted) onToggleMasterMute();
                 onMasterVolumeChange(1.0);
               }}
-              title="Doble clic para volver al 100%"
-              aria-label="Volumen general de la pista total"
+              title={t.mixer.masterDoubleClickTitle}
+              aria-label={t.mixer.masterTitle}
               className="stemnauta-slider flex-1"
             />
             <span className="w-12 text-right font-mono text-xs font-extrabold tabular-nums text-foreground">
@@ -568,7 +542,7 @@ export function MixerBoard({
                   if (masterMuted) onToggleMasterMute();
                   onMasterVolumeChange(1.0);
                 }}
-                title="Restablecer volumen general al 100%"
+                title={t.mixer.masterResetTitle}
                 className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/70 px-2 py-1 text-[11px] font-bold text-foreground transition-colors hover:border-[#FACC15] hover:bg-[#FACC15]/15"
               >
                 <RotateCcw className="h-3 w-3 text-[#CA8A04] dark:text-[#FACC15]" />
