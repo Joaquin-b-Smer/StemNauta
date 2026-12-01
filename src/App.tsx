@@ -195,6 +195,8 @@ export function App() {
 
   const [playbackSpeed, setPlaybackSpeed] = React.useState<number>(1.0);
   const [changingSpeed, setChangingSpeed] = React.useState<boolean>(false);
+  const [masterVolume, setMasterVolume] = React.useState<number>(1.0);
+  const [masterMuted, setMasterMuted] = React.useState<boolean>(false);
   const [exportSpeedMode, setExportSpeedMode] = React.useState<"current" | "normal">(
     "current"
   );
@@ -222,6 +224,10 @@ export function App() {
       engineRef.current.applyMixerState(channels);
     }
   }, [channels]);
+
+  React.useEffect(() => {
+    engineRef.current?.setMasterVolume(masterMuted ? 0 : masterVolume);
+  }, [masterVolume, masterMuted]);
 
   React.useEffect(() => {
     const engine = engineRef.current;
@@ -489,6 +495,8 @@ export function App() {
       setMetronomeMode("standard");
       setBaseAutoMode("standard");
       setPlaybackSpeed(1.0);
+      setMasterVolume(1.0);
+      setMasterMuted(false);
       setExportSpeedMode("current");
       setActivePreset("full");
       setHighlightedZoneId(null);
@@ -1371,6 +1379,10 @@ export function App() {
               tapError={exportError}
               levels={levels}
               activePreset={activePreset}
+              masterVolume={masterVolume}
+              masterMuted={masterMuted}
+              onMasterVolumeChange={setMasterVolume}
+              onToggleMasterMute={() => setMasterMuted((m) => !m)}
               onApplyPreset={handleApplyPreset}
               onClickSoundChange={handleClickSoundChange}
               onTimeSignatureChange={handleTimeSignatureChange}

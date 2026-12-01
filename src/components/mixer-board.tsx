@@ -13,6 +13,7 @@ import {
   Sparkles,
   Timer,
   Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import { Card } from "@/components/ui/card";
@@ -45,6 +46,10 @@ interface MixerBoardProps {
   tapError: string | null;
   levels: Record<string, number>;
   activePreset: MixerPreset | null;
+  masterVolume: number;
+  masterMuted: boolean;
+  onMasterVolumeChange: (volume: number) => void;
+  onToggleMasterMute: () => void;
   onApplyPreset: (preset: MixerPreset) => void;
   onClickSoundChange: (sound: ClickSound) => void;
   onTimeSignatureChange: (meter: TimeSignature) => void;
@@ -118,6 +123,10 @@ export function MixerBoard({
   tapError,
   levels,
   activePreset,
+  masterVolume,
+  masterMuted,
+  onMasterVolumeChange,
+  onToggleMasterMute,
   onApplyPreset,
   onClickSoundChange,
   onTimeSignatureChange,
@@ -496,6 +505,79 @@ export function MixerBoard({
           </Badge>
         )}
       </div>
+
+      {/* Master Volume Bar ("Volumen general — Pista total") */}
+      <Card className="p-4">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <div className="flex items-center gap-2.5 sm:min-w-[235px]">
+            <button
+              type="button"
+              onClick={onToggleMasterMute}
+              title={masterMuted ? "Activar sonido general" : "Silenciar pista total"}
+              aria-label={masterMuted ? "Activar sonido general" : "Silenciar pista total"}
+              className={cn(
+                "flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border transition-colors",
+                masterMuted || masterVolume === 0
+                  ? "border-red-500/50 bg-red-500/15 text-red-500"
+                  : "border-[#FACC15]/40 bg-[#FACC15]/15 text-[#CA8A04] hover:border-[#FACC15] dark:text-[#FACC15]"
+              )}
+            >
+              {masterMuted || masterVolume === 0 ? (
+                <VolumeX className="h-4 w-4" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
+            </button>
+            <div>
+              <span className="block text-xs font-extrabold text-foreground">
+                Volumen general (Pista total)
+              </span>
+              <span className="block text-[11px] text-muted-foreground">
+                Control maestro de toda la canción
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-1 items-center gap-3">
+            <input
+              type="range"
+              min={0}
+              max={150}
+              step={1}
+              value={masterMuted ? 0 : Math.round(masterVolume * 100)}
+              onChange={(e) => {
+                const next = Number(e.target.value) / 100;
+                if (masterMuted && next > 0) onToggleMasterMute();
+                onMasterVolumeChange(next);
+              }}
+              onDoubleClick={() => {
+                if (masterMuted) onToggleMasterMute();
+                onMasterVolumeChange(1.0);
+              }}
+              title="Doble clic para volver al 100%"
+              aria-label="Volumen general de la pista total"
+              className="stemnauta-slider flex-1"
+            />
+            <span className="w-12 text-right font-mono text-xs font-extrabold tabular-nums text-foreground">
+              {masterMuted ? "MUTE" : `${Math.round(masterVolume * 100)}%`}
+            </span>
+            {(masterMuted || Math.abs(masterVolume - 1.0) >= 0.01) && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (masterMuted) onToggleMasterMute();
+                  onMasterVolumeChange(1.0);
+                }}
+                title="Restablecer volumen general al 100%"
+                className="inline-flex items-center gap-1 rounded-lg border border-border bg-secondary/70 px-2 py-1 text-[11px] font-bold text-foreground transition-colors hover:border-[#FACC15] hover:bg-[#FACC15]/15"
+              >
+                <RotateCcw className="h-3 w-3 text-[#CA8A04] dark:text-[#FACC15]" />
+                100%
+              </button>
+            )}
+          </div>
+        </div>
+      </Card>
 
       {/* 6 Channels Grid (Voz, Batería, Bajo, Guitarra, Otros, Click) */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

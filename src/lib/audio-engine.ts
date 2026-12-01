@@ -36,6 +36,7 @@ export class StemAudioEngine {
   private activeSources = new Map<TrackId, AudioBufferSourceNode>();
 
   private currentSpeed = 1.0;
+  private masterVolume = 1.0;
   private lastChannels: MixerChannelState[] = [];
   private originalDuration = 0;
   private isPlaying = false;
@@ -51,7 +52,7 @@ export class StemAudioEngine {
           .webkitAudioContext;
       this.ctx = new AudioCtx({ sampleRate: 44100 });
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 1.0;
+      this.masterGain.gain.value = this.masterVolume;
 
       this.limiter = this.ctx.createDynamicsCompressor();
       this.limiter.threshold.value = -1.5;
@@ -209,6 +210,14 @@ export class StemAudioEngine {
       start: Math.max(0, Math.min(this.originalDuration, region.start)),
       end: Math.max(0, Math.min(this.originalDuration, region.end)),
     };
+  }
+
+  setMasterVolume(volume: number): void {
+    const clamped = Math.max(0, Math.min(1.5, volume));
+    this.masterVolume = clamped;
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(clamped, this.ctx.currentTime, 0.012);
+    }
   }
 
   applyMixerState(channels: MixerChannelState[]): void {
