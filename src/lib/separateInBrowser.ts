@@ -124,7 +124,49 @@ async function detectWebGpuAdapter(): Promise<{
   return { available: false, adapterName: null, shaderF16: false };
 }
 
+interface StemNautaDesktopBridge {
+  isDesktop?: boolean;
+  platform?: string;
+  version?: string;
+  openExternal?: (url: string) => void;
+  getNativeInfo?: () => Promise<{
+    available: boolean;
+    platform: string;
+    cpuCores: number;
+    modelsDir: string;
+    cachedProfiles: Record<ModelProfile, boolean>;
+  }>;
+  cancelNativeSeparation?: () => Promise<boolean>;
+  nativeSeparate?: (payload: {
+    left: Float32Array;
+    right: Float32Array;
+    overlapSamples: number;
+    preferredMode: ComputeModePreference;
+    hasWebGpu: boolean;
+    hasShaderF16: boolean;
+    adapterName: string | null;
+  }) => Promise<{
+    stemWavBytes: Record<StemKey, Uint8Array>;
+    elapsedSeconds: number;
+    backend: ComputeBackend;
+    adapterName: string | null;
+    cpuThreads: number;
+  }>;
+  onNativeProgress?: (
+    callback: (evt: SeparationProgressEvent) => void
+  ) => () => void;
+}
+
+function getDesktopBridge(): StemNautaDesktopBridge | null {
+  if (typeof window === "undefined") return null;
+  const bridge = (
+    window as unknown as { stemNautaDesktop?: StemNautaDesktopBridge }
+  ).stemNautaDesktop;
+  return bridge && typeof bridge.nativeSeparate === "function" ? bridge : null;
+}
+
 export interface BrowserCapabilities {
+  isDesktopNative: boolean;
   wasmSupported: boolean;
   webgpuSupported: boolean;
   shaderF16Supported: boolean;
@@ -171,31 +213,48 @@ export interface BrowserSeparationResult {
 }
 
 export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
-  const wasmSupported = typeof WebAssembly === "object";
+  const desktop = getDesktopBridge();
+  const isDesktopNative = Boolean(desktop);
+  const wasmSupported = typeof WebAssembly === "object" || isDesktopNative;
   const gpu = await detectWebGpuAdapter();
   const multithreadingSupported =
-    typeof window !== "undefined" &&
-    Boolean(window.crossOriginIsolated) &&
-    typeof SharedArrayBuffer !== "undefined";
+    isDesktopNative ||
+    (typeof window !== "undefined" &&
+      Boolean(window.crossOriginIsolated) &&
+      typeof SharedArrayBuffer !== "undefined");
   const isMobile =
+    !isDesktopNative &&
     typeof navigator !== "undefined" &&
     /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
-  const cpuCores =
+
+  let cpuCores =
     typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 4 : 4;
+  let nativeCachedProfiles: Record<ModelProfile, boolean> | null = null;
+  if (desktop?.getNativeInfo) {
+    try {
+      const info = await desktop.getNativeInfo();
+      if (info?.cpuCores) cpuCores = info.cpuCores;
+      nativeCachedProfiles = info?.cachedProfiles ?? null;
+    } catch {
+      // ignore
+    }
+  }
+
   const deviceMemoryGb =
     typeof navigator !== "undefined" &&
     typeof (navigator as unknown as NavigatorGpuLike).deviceMemory === "number"
       ? (navigator as unknown as NavigatorGpuLike).deviceMemory!
       : null;
 
-  const activeCpuThreads = multithreadingSupported
-    ? Math.min(8, Math.max(2, cpuCores - 1))
-    : 1;
+  const activeCpuThreads = isDesktopNative
+    ? Math.min(8, Math.max(2, cpuCores))
+    : multithreadingSupported
+      ? Math.min(8, Math.max(2, cpuCores - 1))
+      : 1;
 
-  // Enable Turbo Dual-Engine ONLY on desktop GPUs with `shader-f16` + >=8 cores + >=8GB RAM
-  // (where GPU runs 100% on-device with zero CPU iSTFT contention). On non-f16 GPUs (e.g. RX 580),
-  // dedicating all CPU cores to the GPU's hybrid iSTFT is ~20% faster than competing with a 2nd WASM worker.
+  // Enable Turbo Dual-Engine ONLY on web desktop GPUs with `shader-f16` + >=8 cores + >=8GB RAM
   const turboDualSupported =
+    !isDesktopNative &&
     gpu.available &&
     gpu.shaderF16 &&
     !isMobile &&
@@ -209,21 +268,39 @@ export async function checkBrowserCapabilities(): Promise<BrowserCapabilities> {
       : "webgpu-fp32"
     : "wasm";
   const modelSpec = MODEL_PROFILES[expectedModelProfile];
-  const modelCached = await isModelProfileCachedInBrowser(expectedModelProfile);
+  const modelCached = isDesktopNative
+    ? Boolean(nativeCachedProfiles?.[expectedModelProfile])
+    : await isModelProfileCachedInBrowser(expectedModelProfile);
 
-  const deviceInfo: DeviceInfo = gpu.available
-    ? {
-        device: "webgpu",
-        label: formatGpuDeviceLabel(gpu.adapterName),
-        is_gpu: true,
-      }
-    : {
-        device: "cpu",
-        label: `CPU Multihilo (${activeCpuThreads} ${activeCpuThreads === 1 ? "hilo" : "hilos"})`,
-        is_gpu: false,
-      };
+  const deviceInfo: DeviceInfo = isDesktopNative
+    ? gpu.available
+      ? {
+          device: "webgpu",
+          label:
+            gpu.adapterName && gpu.adapterName !== "GPU WebGPU"
+              ? `App PC Nativa (${gpu.adapterName} + C++ AVX2)`
+              : "App PC Nativa (GPU + C++ AVX2)",
+          is_gpu: true,
+        }
+      : {
+          device: "cpu",
+          label: `App PC Nativa (CPU C++ AVX2 • ${activeCpuThreads} hilos)`,
+          is_gpu: false,
+        }
+    : gpu.available
+      ? {
+          device: "webgpu",
+          label: formatGpuDeviceLabel(gpu.adapterName),
+          is_gpu: true,
+        }
+      : {
+          device: "cpu",
+          label: `CPU Multihilo (${activeCpuThreads} ${activeCpuThreads === 1 ? "hilo" : "hilos"})`,
+          is_gpu: false,
+        };
 
   return {
+    isDesktopNative,
     wasmSupported,
     webgpuSupported: gpu.available,
     shaderF16Supported: gpu.shaderF16,
@@ -1077,32 +1154,94 @@ export async function separateInBrowser(
         : Math.ceil((mixStereo.left.length - SEGMENT_SAMPLES) / strideSamples) +
           1;
 
-    // Decide whether to activate Turbo Dual-Engine (GPU + CPU simultaneous parallel queue)
+    // Decide execution path: Native C++ Desktop App -> Turbo Dual-Engine -> Single Web Worker
+    const desktop = getDesktopBridge();
     const caps = await checkBrowserCapabilities();
-    const useTurboDual =
-      preferredMode === "auto" &&
-      turboDualEngine &&
-      caps.turboDualSupported &&
-      numChunks >= 4;
 
-    const workerResult = useTurboDual
-      ? await runTurboDualWorkerSeparation({
-          mixStereo,
+    let workerResult: WorkerRunOutcome;
+    if (desktop?.nativeSeparate) {
+      const unsub = desktop.onNativeProgress
+        ? desktop.onNativeProgress((evt) => onProgress?.(evt))
+        : () => {};
+      const onAbort = () => {
+        void desktop.cancelNativeSeparation?.();
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      try {
+        const nativeRes = await desktop.nativeSeparate({
+          left: mixStereo.left,
+          right: mixStereo.right,
           overlapSamples,
-          baseUrl,
-          cpuCores: caps.cpuCores,
-          onProgress,
-          signal,
-        })
-      : await runSingleWorkerSeparation({
-          mixStereo,
           preferredMode,
-          overlapSamples,
-          ortWasmPath,
-          baseUrl,
-          onProgress,
-          signal,
+          hasWebGpu: caps.webgpuSupported,
+          hasShaderF16: caps.shaderF16Supported,
+          adapterName: caps.adapterName,
         });
+        const stemWavBlobs = {} as Record<StemKey, Blob>;
+        for (const k of STEM_KEYS) {
+          const bytes = nativeRes.stemWavBytes[k];
+          stemWavBlobs[k] = new Blob(
+            [
+              new Uint8Array(
+                bytes.buffer as ArrayBuffer,
+                bytes.byteOffset,
+                bytes.byteLength
+              ),
+            ],
+            { type: "audio/wav" }
+          );
+        }
+        workerResult = {
+          stemWavBlobs,
+          elapsedSeconds: nativeRes.elapsedSeconds,
+          backend: nativeRes.backend,
+          turboUsed: false,
+          gpuChunksDone: nativeRes.backend === "webgpu" ? numChunks : 0,
+          cpuChunksDone: nativeRes.backend === "wasm" ? numChunks : 0,
+          adapterName: nativeRes.adapterName,
+          cpuThreads: nativeRes.cpuThreads,
+        };
+      } catch (err) {
+        if (
+          signal?.aborted ||
+          (err instanceof Error && err.message.includes("ABORTED_BY_USER"))
+        ) {
+          throw new DOMException(
+            "Separación cancelada por el usuario.",
+            "AbortError"
+          );
+        }
+        throw err;
+      } finally {
+        signal?.removeEventListener("abort", onAbort);
+        unsub();
+      }
+    } else {
+      const useTurboDual =
+        preferredMode === "auto" &&
+        turboDualEngine &&
+        caps.turboDualSupported &&
+        numChunks >= 4;
+
+      workerResult = useTurboDual
+        ? await runTurboDualWorkerSeparation({
+            mixStereo,
+            overlapSamples,
+            baseUrl,
+            cpuCores: caps.cpuCores,
+            onProgress,
+            signal,
+          })
+        : await runSingleWorkerSeparation({
+            mixStereo,
+            preferredMode,
+            overlapSamples,
+            ortWasmPath,
+            baseUrl,
+            onProgress,
+            signal,
+          });
+    }
 
     if (signal?.aborted) {
       throw new DOMException("Separación cancelada por el usuario.", "AbortError");

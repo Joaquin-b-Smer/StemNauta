@@ -1,6 +1,7 @@
 {
   "name": "stemnauta",
   "version": "1.0.0",
+  "author": "JoApps",
   "description": "StemNauta by JoApps — Aplicación web 100% local en tu navegador (GPU WebGPU + CPU) para separar canciones en 5 pistas con Demucs y metrónomo inteligente.",
   "main": "electron/main.cjs",
   "private": true,
@@ -22,6 +23,7 @@
     "clsx": "^2.1.1",
     "jszip": "^3.10.1",
     "lucide-react": "^0.469.0",
+    "onnxruntime-node": "^1.31.1",
     "onnxruntime-web": "^1.24.3",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -53,9 +55,17 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/onnxruntime-node/bin/napi-v6/darwin/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v6/linux/**/*",
+      "!node_modules/onnxruntime-node/bin/napi-v6/win32/arm64/**/*"
+    ],
+    "asarUnpack": [
+      "electron/native-demucs-worker.cjs",
+      "**/node_modules/onnxruntime-node/**/*"
     ],
     "win": {
+      "signAndEditExecutable": false,
       "target": [
         {
           "target": "nsis",
@@ -64,6 +74,13 @@
           ]
         }
       ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "StemNauta"
     },
     "mac": {
       "category": "public.app-category.music",

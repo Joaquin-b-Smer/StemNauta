@@ -953,7 +953,9 @@ export function App() {
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
                       <Lock className="h-4 w-4 text-[#FACC15]" />
-                      Sin instalar nada • Sin servidor
+                      {capabilities?.isDesktopNative
+                        ? "App de Escritorio • Motor C++ Nativo"
+                        : "Sin instalar nada • Sin servidor"}
                     </span>
                     <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
                       {capabilities?.webgpuSupported ? (
@@ -964,6 +966,29 @@ export function App() {
                       {capabilities?.deviceInfo.label ?? "Detectando GPU/CPU..."}
                     </span>
                   </div>
+
+                  {!capabilities?.isDesktopNative && (
+                    <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-3.5 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-bold text-foreground">
+                          ¿Querés procesar aún más rápido en tu PC o laptop?
+                        </p>
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          La app instalable de Windows usa motor nativo C++ AVX2 + GPU (hasta
+                          2×–3× más rápida en laptops y PCs, 100% offline y sin instalar Python).
+                        </p>
+                      </div>
+                      <a
+                        href="https://github.com/Joaquin-b-Smer/StemNauta/releases/latest"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#FACC15] px-3.5 py-2 text-xs font-extrabold text-[#0A0A0A] shadow-sm transition-colors hover:bg-[#EAB308]"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Descargar para Windows
+                      </a>
+                    </div>
+                  )}
                 </div>
 
                 <div className="lg:col-span-6">
