@@ -466,7 +466,7 @@ export function App() {
         is_click: tr.is_click,
         volume: tr.is_click ? 0.75 : 1.0,
         pan: 0,
-        muted: false,
+        muted: tr.is_click,
         solo: false,
       }));
 
@@ -591,11 +591,11 @@ export function App() {
     setActivePreset(preset);
     setChannels((prev) =>
       prev.map((ch) => {
-        if (preset === "full") {
-          return { ...ch, volume: 1.0, muted: false, solo: false };
-        }
         if (ch.id === "click") {
           return { ...ch, solo: false };
+        }
+        if (preset === "full") {
+          return { ...ch, volume: 1.0, muted: false, solo: false };
         }
         if (preset === "karaoke") {
           return { ...ch, volume: 1.0, muted: ch.id === "vocals", solo: false };

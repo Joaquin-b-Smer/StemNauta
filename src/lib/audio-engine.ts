@@ -103,9 +103,13 @@ export class StemAudioEngine {
     this.currentClickBuffer = this.stereoToAudioBuffer(clickAudio);
 
     this.channelNodes.clear();
+    const anySolo = channels.some((c) => c.solo);
     for (const ch of channels) {
       const gain = ctx.createGain();
+      const audible = anySolo ? ch.solo : !ch.muted;
+      gain.gain.value = audible ? Math.max(0, Math.min(1.5, ch.volume)) : 0;
       const panner = ctx.createStereoPanner();
+      panner.pan.value = Math.max(-1, Math.min(1, ch.pan / 100));
       const analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0.75;
