@@ -49,6 +49,11 @@
   * {
     @apply border-border;
   }
+  html,
+  body {
+    overflow-x: clip;
+    max-width: 100%;
+  }
   body {
     @apply bg-background text-foreground antialiased selection:bg-[#FACC15] selection:text-[#0A0A0A];
     font-family: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;

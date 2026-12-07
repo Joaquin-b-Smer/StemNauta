@@ -73,7 +73,7 @@ export function ExportPanel({
   const accentLabel = t.mixer.clickAccents[clickAccent].label;
 
   return (
-    <Card className="p-5 sm:p-6">
+    <Card className="p-4 sm:p-6">
       <div className="flex flex-col justify-between gap-4 border-b border-border/70 pb-5 md:flex-row md:items-center">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -142,13 +142,13 @@ export function ExportPanel({
 
       {/* Export Speed Choice: Current Speed vs Normal 1x */}
       <div className="mt-4 flex flex-col justify-between gap-3 rounded-2xl border border-border bg-background/70 p-3.5 sm:flex-row sm:items-center">
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex min-w-0 items-center gap-2 text-xs">
           <Gauge className="h-4 w-4 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
-          <div>
+          <div className="min-w-0">
             <span className="font-extrabold text-foreground">
               {t.exportPanel.speedTitle}
             </span>
-            <p className="text-[11px] text-muted-foreground">
+            <p className="break-words text-[11px] text-muted-foreground">
               {isSpeedExport
                 ? `${t.exportPanel.speedModifiedBefore} ${speedTag} ${t.exportPanel.speedModifiedMid}${speedTag}_mix.${format}`
                 : t.exportPanel.speedNormalDesc}

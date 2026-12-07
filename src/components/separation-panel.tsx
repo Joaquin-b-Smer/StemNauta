@@ -57,9 +57,9 @@ export function SeparationPanel({
   const modelApproxMb = progress.modelApproxMb ?? 109;
 
   return (
-    <Card className="mx-auto max-w-3xl animate-fade-up p-6 sm:p-8">
+    <Card className="mx-auto max-w-3xl animate-fade-up p-4 sm:p-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-3.5">
+        <div className="flex min-w-0 flex-1 items-center gap-3.5">
           <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FACC15]/15 text-[#CA8A04] ring-1 ring-[#FACC15]/30 dark:text-[#FACC15]">
             {isPhase1 ? (
               <Download className="h-6 w-6 animate-bounce" />
@@ -67,9 +67,9 @@ export function SeparationPanel({
               <Loader2 className="h-6 w-6 animate-spin" />
             )}
           </div>
-          <div>
+          <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-lg font-extrabold tracking-tight text-foreground">
+              <h2 className="text-base font-extrabold tracking-tight text-foreground sm:text-lg">
                 {isPhase1
                   ? `${t.separation.downloadingTitle} ${pct}%`
                   : `${t.separation.separatingTitle} ${pct}%`}
@@ -78,9 +78,9 @@ export function SeparationPanel({
                 {t.separation.badgeStems}
               </Badge>
             </div>
-            <p className="mt-0.5 text-xs text-muted-foreground">
+            <p className="mt-0.5 break-words text-xs text-muted-foreground">
               {t.separation.fileLabel}{" "}
-              <strong className="text-foreground">{filename}</strong> •{" "}
+              <strong className="break-all text-foreground">{filename}</strong> •{" "}
               <span>
                 {isPhase1 ? t.separation.phase1Desc : t.separation.phase2Desc}
               </span>
@@ -133,7 +133,7 @@ export function SeparationPanel({
       </div>
 
       {/* Two-phase indicator pills */}
-      <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
+      <div className="mt-4 grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
         <div
           className={`rounded-xl border px-3 py-2 font-semibold ${
             isPhase1

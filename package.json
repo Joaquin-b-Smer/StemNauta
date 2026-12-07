@@ -9,13 +9,14 @@
     "dev": "vite --port 5173",
     "dev:web": "vite --port 5173",
     "preview": "vite preview --port 4173",
-    "build:web": "tsc && vite build",
+    "build:web": "tsc && vite build && node scripts/generate-seo-pages.mjs",
+    "build:electron": "cross-env ELECTRON_BUILD=1 tsc && cross-env ELECTRON_BUILD=1 vite build",
     "build": "npm run build:web",
     "dev:electron": "concurrently -k \"npm run dev\" \"wait-on http://127.0.0.1:5173 && cross-env STEMNAUTA_DEV=1 electron .\"",
-    "start:electron": "npm run build && electron .",
-    "dist:win": "npm run build && electron-builder --win",
-    "dist:mac": "npm run build && electron-builder --mac",
-    "dist": "npm run build && electron-builder"
+    "start:electron": "npm run build:electron && electron .",
+    "dist:win": "npm run build:electron && electron-builder --win",
+    "dist:mac": "npm run build:electron && electron-builder --mac",
+    "dist": "npm run build:electron && electron-builder"
   },
   "dependencies": {
     "@breezystack/lamejs": "^1.2.7",

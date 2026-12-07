@@ -1,0 +1,381 @@
+{
+  "siteUrl": "https://stemnauta.joapps.com.ar",
+  "routes": [
+    {
+      "id": "home",
+      "esPath": "/",
+      "enPath": "/en",
+      "es": {
+        "shortLabel": "Inicio",
+        "pill": "Familia JoApps • 100% Web sin instalar nada (GPU + CPU)",
+        "title": "StemNauta by JoApps — Separador de 5 Pistas IA y Metrónomo Inteligente 100% Local",
+        "description": "Separá cualquier canción en 5 pistas reales (Voz, Batería, Bajo, Guitarra y Otros) con Demucs 100% en tu navegador (GPU WebGPU + CPU), metrónomo con tempo variable y exportación WAV/MP3/ZIP gratis.",
+        "h1Before": "Separá tu canción en ",
+        "h1Highlight": "5 pistas reales",
+        "h1After": " con metrónomo inteligente",
+        "subtitle": "Tu música nunca sale de tu equipo. Separá Voz, Batería, Bajo, Guitarra y Otros con Demucs acelerado en tu GPU (WebGPU) + CPU en el navegador, detectá tempo variable y compás, practicá a otra velocidad sin cambiar el tono y descargá el ZIP o tu mezcla.",
+        "faqs": [
+          {
+            "q": "¿StemNauta sube mis canciones o archivos de audio a algún servidor?",
+            "a": "No. Todo el procesamiento con IA Demucs, detección de BPM, compás y mezcla ocurre 100% localmente dentro de tu navegador usando WebGPU y CPU. Tu música nunca sale de tu equipo."
+          },
+          {
+            "q": "¿En cuántas pistas separa StemNauta una canción?",
+            "a": "StemNauta separa automáticamente cada canción en 5 pistas reales: Voz, Batería, Bajo, Guitarra y Otros (piano, teclados, sintetizadores y efectos), además de una pista de Click/Metrónomo inteligente sincronizada."
+          },
+          {
+            "q": "¿Es realmente gratis y sin límite de canciones?",
+            "a": "Sí. Al ejecutarse en tu propio equipo con WebGPU o CPU, StemNauta es 100% gratuito, sin registro, sin suscripciones y sin marcas de agua ni límites artificiales."
+          },
+          {
+            "q": "¿Puedo cambiar la velocidad para practicar sin alterar la afinación?",
+            "a": "Sí. El mezclador incluye control de velocidad en tiempo real (time-stretching) que preserva el tono original, además de loops por zonas de tempo y exportación en WAV, MP3 o ZIP."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Home",
+        "pill": "JoApps Family • 100% Web No-Install (GPU + CPU)",
+        "title": "StemNauta by JoApps — 100% Local AI 5-Stem Separator & Smart Metronome",
+        "description": "Split any song into 5 real stems (Vocals, Drums, Bass, Guitar, Other) with Demucs 100% in your browser (WebGPU + CPU), variable-tempo smart metronome, speed control, and free WAV/MP3/ZIP export.",
+        "h1Before": "Split your song into ",
+        "h1Highlight": "5 real stems",
+        "h1After": " with a smart metronome",
+        "subtitle": "Your music never leaves your device. Isolate Vocals, Drums, Bass, Guitar, and Other using Demucs accelerated on your local GPU (WebGPU) + CPU, track variable BPM and meter, practice at any speed without changing pitch, and export WAV, MP3, or ZIP.",
+        "faqs": [
+          {
+            "q": "Does StemNauta upload my songs to any server?",
+            "a": "Never. All Demucs AI separation, beat tracking, time signature analysis, and mixing run 100% locally in your browser via WebGPU and CPU. Your audio never leaves your device."
+          },
+          {
+            "q": "How many stems does StemNauta extract?",
+            "a": "StemNauta splits songs into 5 real tracks: Vocals, Drums, Bass, Guitar, and Other (piano, synths, FX), plus a synced Smart Metronome click track."
+          },
+          {
+            "q": "Is StemNauta completely free with no song caps?",
+            "a": "Yes. Because inference runs directly on your own hardware, StemNauta is 100% free with no sign-up, no watermarks, and no artificial daily quotas."
+          },
+          {
+            "q": "Can I slow down a song to practice without changing pitch?",
+            "a": "Yes. The built-in mixer features pitch-preserving playback speed control, section loops, stereo L/R panning, and stereo WAV, MP3, or multi-stem ZIP export."
+          }
+        ]
+      }
+    },
+    {
+      "id": "vocal-remover",
+      "esPath": "/quitar-voz-cancion",
+      "enPath": "/en/vocal-remover",
+      "es": {
+        "shortLabel": "Quitar Voz (Karaoke)",
+        "pill": "Eliminador de Voz IA 100% Local • JoApps",
+        "title": "Quitar Voz de una Canción Gratis y Sin Subir Archivos — StemNauta",
+        "description": "Eliminá la voz de cualquier canción MP3, WAV o FLAC y creá pistas instrumentales o karaoke al instante en tu navegador con IA Demucs 100% privada.",
+        "h1Before": "Quitá la ",
+        "h1Highlight": "voz de cualquier canción",
+        "h1After": " y creá tu pista karaoke",
+        "subtitle": "Muteá la pista de voz en 1 clic con Demucs 6s local en tu navegador, ajustá la mezcla instrumental y descargá tu karaoke en WAV o MP3 estéreo sin subir el archivo a internet.",
+        "faqs": [
+          {
+            "q": "¿Cómo quitar la voz de una canción para hacer karaoke gratis?",
+            "a": "Arrastrá tu canción (MP3, WAV, FLAC o M4A) a StemNauta, esperá la separación local con Demucs y presioná Mute en la pista de Voz para descargar la mezcla instrumental limpia."
+          },
+          {
+            "q": "¿La pista instrumental pierde calidad al eliminar la voz?",
+            "a": "StemNauta utiliza el modelo neuronal Demucs (HTDemucs 6s) que separa la voz de forma limpia preservando la batería, bajo, guitarra y teclados en estéreo."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Vocal Remover (Karaoke)",
+        "pill": "100% Local AI Vocal Remover • JoApps",
+        "title": "Free AI Vocal Remover & Karaoke Maker in Browser — StemNauta",
+        "description": "Remove vocals from any MP3, WAV, or FLAC song to create clean instrumental or karaoke tracks 100% locally in your browser with Demucs AI and zero uploads.",
+        "h1Before": "Remove ",
+        "h1Highlight": "vocals from any song",
+        "h1After": " for clean karaoke tracks",
+        "subtitle": "Mute the vocal stem in one click using local Demucs AI in your browser, fine-tune the instrumental balance, and export stereo WAV or MP3 with zero server uploads.",
+        "faqs": [
+          {
+            "q": "How do I remove vocals from a song for free?",
+            "a": "Drop your MP3, WAV, FLAC, or M4A file into StemNauta, let local Demucs separate the stems, click Mute on Vocals, and export your clean instrumental mix."
+          },
+          {
+            "q": "Does vocal removal keep stereo instrument quality?",
+            "a": "Yes. StemNauta uses the HTDemucs 6s neural network to cleanly remove vocals while keeping drums, bass, guitar, and keys crisp in stereo."
+          }
+        ]
+      }
+    },
+    {
+      "id": "extract-vocals",
+      "esPath": "/extraer-acapella",
+      "enPath": "/en/extract-vocals",
+      "es": {
+        "shortLabel": "Extraer Voz (Acapella)",
+        "pill": "Extractor de Acapella IA 100% Local • JoApps",
+        "title": "Extraer Voz y Acapella de una Canción Gratis con IA — StemNauta",
+        "description": "Aislá la voz principal (acapella) de cualquier canción 100% en tu navegador para remixes, estudio vocal o sampling, gratis y sin subir archivos.",
+        "h1Before": "Extraé la ",
+        "h1Highlight": "voz acapella",
+        "h1After": " de cualquier canción con IA",
+        "subtitle": "Aislá voces limpias en segundos con Demucs acelerado por WebGPU en tu equipo, escuchalas en modo Solo y descargá el stem vocal en WAV o MP3.",
+        "faqs": [
+          {
+            "q": "¿Cómo aislar una pista acapella limpia para remixes?",
+            "a": "Cargá la canción en StemNauta, separá las 5 pistas y activá Solo en la pista Voz. Podés exportar únicamente la voz aislada o descargar el ZIP completo con los 5 stems."
+          },
+          {
+            "q": "¿Sirve para estudiar afinación y fraseo vocal?",
+            "a": "Sí. Además de aislar la voz, podés reducir la velocidad de reproducción sin cambiar el tono y activar loops en secciones específicas."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Extract Vocals (Acapella)",
+        "pill": "100% Local AI Acapella Extractor • JoApps",
+        "title": "Extract Acapella & Isolate Vocals Online Free — StemNauta",
+        "description": "Isolate clean vocals (acapella) from any song 100% locally in your browser for remixing, vocal study, or sampling — free, fast, and private.",
+        "h1Before": "Extract clean ",
+        "h1Highlight": "acapella vocals",
+        "h1After": " locally with AI",
+        "subtitle": "Isolate vocals in seconds with WebGPU-accelerated Demucs right on your device, solo the vocal track, and download stereo WAV or MP3.",
+        "faqs": [
+          {
+            "q": "How do I extract an acapella track for remixing?",
+            "a": "Drop your song into StemNauta, wait for local 5-stem separation, solo the Vocals channel, and export either the isolated vocal mix or the full multi-stem ZIP."
+          },
+          {
+            "q": "Can I slow down the isolated vocals to learn harmonies?",
+            "a": "Yes. Adjust playback speed without altering pitch and loop any detected section to study vocal phrasing closely."
+          }
+        ]
+      }
+    },
+    {
+      "id": "drum-extractor",
+      "esPath": "/separar-bateria",
+      "enPath": "/en/drum-extractor",
+      "es": {
+        "shortLabel": "Separar / Quitar Batería",
+        "pill": "Pistas Sin Batería + Click • JoApps",
+        "title": "Separar o Quitar Batería de una Canción (Drumless + Click) — StemNauta",
+        "description": "Aislá la batería para transcribir ritmos o muteala en 1 clic para crear pistas drumless con metrónomo inteligente sincronizado. 100% local y gratis.",
+        "h1Before": "Separá o quitá la ",
+        "h1Highlight": "batería + Click inteligente",
+        "h1After": " para practicar",
+        "subtitle": "Creá tracks drumless al instante con metrónomo adaptable a cambios de tempo o aislá la batería original para sacar cada fill y groove en tu navegador.",
+        "faqs": [
+          {
+            "q": "¿Cómo crear una pista drumless (sin batería) con click para practicar?",
+            "a": "Separá tu canción en StemNauta, activá Mute en Batería y subí el volumen del canal Click Inteligente. Incluso podés panear el click a un oído (L/R) para ensayar."
+          },
+          {
+            "q": "¿El metrónomo sigue canciones grabadas sin click (temas viejos)?",
+            "a": "Sí. StemNauta incluye detección de tempo variable por zonas, Modo Tema Viejo y TAP manual para adaptarse a grabaciones orgánicas."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Drum Extractor / Drumless",
+        "pill": "Drumless Tracks + Smart Click • JoApps",
+        "title": "Isolate or Remove Drums from Songs (Drumless + Click) — StemNauta",
+        "description": "Extract drums for transcription or mute them in 1 click to build drumless backing tracks with a synced variable-BPM smart metronome. 100% local and free.",
+        "h1Before": "Isolate or mute ",
+        "h1Highlight": "drums + Smart Click",
+        "h1After": " for practice",
+        "subtitle": "Build instant drumless backing tracks with a variable-tempo metronome and L/R panning, or solo the original drum kit to learn every fill in your browser.",
+        "faqs": [
+          {
+            "q": "How do I make a drumless track with a click track?",
+            "a": "Split your song in StemNauta, mute the Drums track, turn up the Smart Click channel, and optionally pan the click left or right for in-ear practice."
+          },
+          {
+            "q": "Does the metronome track tempo drift in older live recordings?",
+            "a": "Yes. StemNauta detects tempo zones automatically and offers Vintage Song mode plus manual TAP tempo calibration."
+          }
+        ]
+      }
+    },
+    {
+      "id": "guitar-backing-track",
+      "esPath": "/quitar-guitarra-cancion",
+      "enPath": "/en/guitar-backing-track",
+      "es": {
+        "shortLabel": "Quitar Guitarra (Backing Track)",
+        "pill": "Backing Tracks para Guitarristas • JoApps",
+        "title": "Quitar Guitarra de una Canción y Crear Backing Tracks Gratis — StemNauta",
+        "description": "Separá la guitarra en su propia pista real con Demucs 6s, muteala en 1 clic para tocar encima o bajá la velocidad sin cambiar el tono para sacar solos.",
+        "h1Before": "Quitá o aislá la ",
+        "h1Highlight": "guitarra real",
+        "h1After": " para crear tu backing track",
+        "subtitle": "A diferencia de separadores de 4 pistas, StemNauta usa Demucs 6s con pista dedicada de Guitarra: muteala para tocar encima o ponela en Solo a velocidad lenta sin perder la afinación.",
+        "faqs": [
+          {
+            "q": "¿Por qué StemNauta tiene una pista dedicada solo para Guitarra?",
+            "a": "StemNauta ejecuta el modelo HTDemucs 6s que incluye una fuente dedicada exclusivamente a guitarra, permitiéndote aislarla para sacar solos o mutearla para tocar sobre la banda."
+          },
+          {
+            "q": "¿Puedo ralentizar un solo de guitarra sin que cambie la afinación?",
+            "a": "Sí. Bajá la velocidad de reproducción hasta 0.5× manteniendo intacto el tono original para transcribir fraseos rápidos con precisión."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Guitar Backing Track",
+        "pill": "Backing Tracks for Guitarists • JoApps",
+        "title": "Remove or Isolate Guitar for Backing Tracks Free — StemNauta",
+        "description": "Separate guitar onto its own dedicated stem with Demucs 6s, mute it in 1 click to play along, or slow down solos without changing pitch — 100% local in browser.",
+        "h1Before": "Remove or solo the ",
+        "h1Highlight": "dedicated guitar stem",
+        "h1After": " for backing tracks",
+        "subtitle": "Unlike 4-stem tools, StemNauta runs HTDemucs 6s with a dedicated Guitar channel: mute it to jam with the band or solo it at slow speed without shifting tuning.",
+        "faqs": [
+          {
+            "q": "Why does StemNauta have a dedicated Guitar stem?",
+            "a": "StemNauta runs the HTDemucs 6s model which includes a dedicated Guitar source, letting you solo riffs for transcription or mute guitar for backing tracks."
+          },
+          {
+            "q": "Can I slow down guitar solos without changing tuning?",
+            "a": "Yes. Slow down playback without altering pitch and loop tricky sections until you nail the solo."
+          }
+        ]
+      }
+    },
+    {
+      "id": "bass-extractor",
+      "esPath": "/separar-bajo",
+      "enPath": "/en/bass-extractor",
+      "es": {
+        "shortLabel": "Separar / Quitar Bajo",
+        "pill": "Pistas para Bajistas 100% Local • JoApps",
+        "title": "Separar o Quitar Bajo de una Canción (Bassless Tracks) Gratis — StemNauta",
+        "description": "Aislá la línea de bajo para transcribirla con claridad o muteá el bajo en 1 clic para practicar con la batería real y metrónomo inteligente en tu navegador.",
+        "h1Before": "Separá o quitá el ",
+        "h1Highlight": "bajo de cualquier canción",
+        "h1After": " al instante",
+        "subtitle": "Escuchá cada nota del bajo en modo Solo o mutealo para crear pistas bassless con batería, guitarra y click sincronizado 100% en tu equipo.",
+        "faqs": [
+          {
+            "q": "¿Cómo escuchar mejor la línea de bajo para sacarla de oído?",
+            "a": "Separá la canción en StemNauta y activá Solo en la pista Bajo (o subí el volumen del Bajo y Batería juntos) para escuchar claramente cada nota y groove."
+          },
+          {
+            "q": "¿Puedo descargar la pista sin bajo (bassless) en MP3 o WAV?",
+            "a": "Sí. Muteá el canal Bajo y hacé clic en Descargar mezcla actual para obtener tu backing track bassless en WAV o MP3 estéreo."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Bass Extractor / Bassless",
+        "pill": "100% Local Tracks for Bassists • JoApps",
+        "title": "Isolate or Remove Bass from Songs (Bassless Tracks) Free — StemNauta",
+        "description": "Solo the bassline to learn every note clearly or mute bass in 1 click for bassless jam tracks with real drums and smart metronome in your browser.",
+        "h1Before": "Isolate or mute ",
+        "h1Highlight": "basslines cleanly",
+        "h1After": " in your browser",
+        "subtitle": "Hear every bass note clearly in Solo mode or mute the Bass stem to create bassless backing tracks with drums, guitar, and smart click locally.",
+        "faqs": [
+          {
+            "q": "How can I isolate a bassline to transcribe by ear?",
+            "a": "Split the track in StemNauta and solo the Bass channel (or pair Bass + Drums) while slowing playback without pitch change."
+          },
+          {
+            "q": "Can I export a bassless backing track in MP3 or WAV?",
+            "a": "Yes. Mute the Bass stem and download the current mix directly as stereo WAV or MP3."
+          }
+        ]
+      }
+    },
+    {
+      "id": "bpm-detector",
+      "esPath": "/detector-bpm-metronomo",
+      "enPath": "/en/bpm-detector-metronome",
+      "es": {
+        "shortLabel": "Detector BPM y Metrónomo",
+        "pill": "Beat Tracking y Tempo Variable • JoApps",
+        "title": "Detector de BPM, Compás y Metrónomo Inteligente Online Gratis — StemNauta",
+        "description": "Detectá automáticamente el BPM, cambios de tempo por zonas y compás (4/4, 3/4, 6/8) de cualquier canción con metrónomo sincronizado y exportación de click.",
+        "h1Before": "Detectá el ",
+        "h1Highlight": "BPM, compás y tempo variable",
+        "h1After": " con click sincronizado",
+        "subtitle": "Analizá el pulso real de cualquier canción 100% en tu navegador, editá zonas de BPM manualmente o con TAP tempo y exportá la pista de metrónomo en WAV o MP3.",
+        "faqs": [
+          {
+            "q": "¿Detecta cambios de BPM dentro de la misma canción?",
+            "a": "Sí. StemNauta analiza secciones de tempo variable por zonas y te permite ajustar el BPM de cada sección o calibrarlo con TAP tempo."
+          },
+          {
+            "q": "¿Qué compases soporta el metrónomo inteligente?",
+            "a": "Soporta compases 4/4, 3/4 y 6/8 con acentuación en el primer pulso y distintos sonidos de click."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "BPM Detector & Metronome",
+        "pill": "Beat Tracking & Variable Tempo • JoApps",
+        "title": "Free Online BPM Detector, Time Signature & Smart Metronome — StemNauta",
+        "description": "Automatically detect song BPM, variable tempo zones, and time signature (4/4, 3/4, 6/8) with a synced click track you can export to WAV or MP3 locally.",
+        "h1Before": "Detect ",
+        "h1Highlight": "BPM, meter & tempo shifts",
+        "h1After": " with a synced click",
+        "subtitle": "Analyze the true beat grid of any track 100% in your browser, fine-tune BPM zones or tap tempo manually, and export the click track as WAV or MP3.",
+        "faqs": [
+          {
+            "q": "Does StemNauta detect tempo changes inside a song?",
+            "a": "Yes. It maps variable tempo zones automatically and lets you edit individual section BPMs or recalibrate via TAP tempo."
+          },
+          {
+            "q": "Which time signatures are supported?",
+            "a": "StemNauta supports 4/4, 3/4, and 6/8 meters with accented downbeats and multiple click sounds."
+          }
+        ]
+      }
+    },
+    {
+      "id": "audio-speed-changer",
+      "esPath": "/cambiar-velocidad-audio",
+      "enPath": "/en/audio-speed-changer",
+      "es": {
+        "shortLabel": "Cambiar Velocidad sin Tono",
+        "pill": "Time-Stretching Local • JoApps",
+        "title": "Cambiar Velocidad de una Canción Sin Cambiar el Tono Gratis — StemNauta",
+        "description": "Bajá o subí la velocidad de tus canciones y pistas separadas sin alterar la afinación (pitch) y descargá la mezcla a tu velocidad de práctica 100% local.",
+        "h1Before": "Cambiá la ",
+        "h1Highlight": "velocidad sin cambiar el tono",
+        "h1After": " para ensayar mejor",
+        "subtitle": "Practicá pasajes difíciles más lento o acelerá tus pistas conservando la afinación exacta y exportá el audio resultante en WAV o MP3 estéreo.",
+        "faqs": [
+          {
+            "q": "¿Puedo exportar la canción ya ralentizada sin perder la afinación?",
+            "a": "Sí. En el panel de exportación podés elegir exportar a la velocidad actual de práctica manteniendo el tono original en WAV o MP3."
+          },
+          {
+            "q": "¿Funciona junto con los loops y la separación de instrumentos?",
+            "a": "Sí. Podés aislar o mutear cualquier instrumento, activar un loop en una sección y ajustar la velocidad todo a la vez."
+          }
+        ]
+      },
+      "en": {
+        "shortLabel": "Audio Speed Changer",
+        "pill": "Local Pitch-Preserving Speed • JoApps",
+        "title": "Change Song Speed Without Changing Pitch Online Free — StemNauta",
+        "description": "Slow down or speed up songs and isolated stems without altering pitch, loop difficult sections, and export your practice mix to WAV or MP3 100% locally.",
+        "h1Before": "Change song ",
+        "h1Highlight": "speed without changing pitch",
+        "h1After": " for easier practice",
+        "subtitle": "Practice fast riffs slower or push tempo up while keeping exact tuning, then export your practice speed mix as stereo WAV or MP3.",
+        "faqs": [
+          {
+            "q": "Can I download the slowed-down track with original pitch preserved?",
+            "a": "Yes. Choose Current Practice Speed in the export panel to render stereo WAV or MP3 at your chosen tempo with exact original tuning."
+          },
+          {
+            "q": "Does speed control work together with stem muting and loops?",
+            "a": "Yes. Mute or solo any of the 5 stems, enable section looping, and adjust playback speed simultaneously."
+          }
+        ]
+      }
+    }
+  ]
+}

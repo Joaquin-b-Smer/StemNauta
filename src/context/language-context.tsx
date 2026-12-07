@@ -1,5 +1,13 @@
 import * as React from "react";
 import type { TrackId } from "@/types/stemnauta";
+import {
+  applyRouteSeoToHead,
+  getRoutePath,
+  isWebHttpRuntime,
+  resolveRouteFromPath,
+  SEO_ROUTES,
+  type SeoRouteDef,
+} from "@/lib/seo";
 
 export type Language = "es" | "en";
 
@@ -608,46 +616,92 @@ interface LanguageContextValue {
   language: Language;
   setLanguage: (lang: Language) => void;
   t: Translations;
+  activeRoute: SeoRouteDef;
+  navigateToRoute: (route: SeoRouteDef, nextLang?: Language) => void;
 }
 
 const LanguageContext = React.createContext<LanguageContextValue | undefined>(
   undefined
 );
 
-export function LanguageProvider({ children }: { children: React.ReactNode }) {
-  const [language, setLanguageState] = React.useState<Language>(() => {
-    try {
-      const saved = window.localStorage.getItem(STORAGE_KEY);
-      if (saved === "es" || saved === "en") return saved;
-    } catch {
-      // ignore
+function getInitialRouteAndLang(): { route: SeoRouteDef; lang: Language } {
+  if (typeof window === "undefined") {
+    return { route: SEO_ROUTES[0], lang: "es" };
+  }
+  const match = resolveRouteFromPath(window.location.pathname);
+  if (match.lang) {
+    return { route: match.route, lang: match.lang };
+  }
+  try {
+    const saved = window.localStorage.getItem(STORAGE_KEY);
+    if (saved === "es" || saved === "en") {
+      return { route: match.route, lang: saved };
     }
-    return "es";
-  });
+  } catch {
+    // ignore
+  }
+  return { route: match.route, lang: "es" };
+}
+
+export function LanguageProvider({ children }: { children: React.ReactNode }) {
+  const initial = React.useMemo(() => getInitialRouteAndLang(), []);
+  const [activeRoute, setActiveRoute] = React.useState<SeoRouteDef>(initial.route);
+  const [language, setLanguageState] = React.useState<Language>(initial.lang);
+
+  const navigateToRoute = React.useCallback(
+    (route: SeoRouteDef, nextLang?: Language) => {
+      const targetLang = nextLang ?? language;
+      if (isWebHttpRuntime()) {
+        const targetPath = getRoutePath(route, targetLang);
+        if (window.location.pathname !== targetPath) {
+          window.history.pushState({}, "", targetPath);
+        }
+      }
+      setActiveRoute(route);
+      setLanguageState(targetLang);
+      if (typeof document !== "undefined") {
+        document.documentElement.lang = targetLang;
+      }
+      try {
+        window.localStorage.setItem(STORAGE_KEY, targetLang);
+      } catch {
+        // ignore
+      }
+    },
+    [language]
+  );
+
+  const setLanguage = React.useCallback(
+    (next: Language) => {
+      navigateToRoute(activeRoute, next);
+    },
+    [activeRoute, navigateToRoute]
+  );
 
   React.useEffect(() => {
-    document.documentElement.lang = language;
-  }, [language]);
-
-  const setLanguage = React.useCallback((next: Language) => {
-    setLanguageState(next);
-    if (typeof document !== "undefined") {
-      document.documentElement.lang = next;
-    }
-    try {
-      window.localStorage.setItem(STORAGE_KEY, next);
-    } catch {
-      // ignore
-    }
+    if (!isWebHttpRuntime()) return;
+    const onPopState = () => {
+      const match = resolveRouteFromPath(window.location.pathname);
+      setActiveRoute(match.route);
+      setLanguageState(match.lang ?? "es");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
   }, []);
+
+  React.useEffect(() => {
+    applyRouteSeoToHead(activeRoute, language);
+  }, [activeRoute, language]);
 
   const value = React.useMemo<LanguageContextValue>(
     () => ({
       language,
       setLanguage,
       t: DICTIONARIES[language],
+      activeRoute,
+      navigateToRoute,
     }),
-    [language, setLanguage]
+    [language, setLanguage, activeRoute, navigateToRoute]
   );
 
   return (

@@ -240,11 +240,11 @@ export function MixerBoard({
           </div>
 
           {/* Sonido del Click */}
-          <div className="lg:col-span-4">
+          <div className="min-w-0 lg:col-span-4">
             <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               {t.mixer.clickSoundHeading}
             </label>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
               {CLICK_IDS.map((id) => {
                 const opt = t.mixer.clickSounds[id];
                 const selected = clickSound === id;
@@ -276,11 +276,11 @@ export function MixerBoard({
           </div>
 
           {/* Acentuación del Click */}
-          <div className="lg:col-span-5">
+          <div className="min-w-0 lg:col-span-5">
             <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-muted-foreground">
               {t.mixer.clickAccentHeading}
             </label>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
               {ACCENT_IDS.map((id) => {
                 const opt = t.mixer.clickAccents[id];
                 const selected = clickAccent === id;

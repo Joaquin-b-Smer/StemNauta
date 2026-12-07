@@ -28,33 +28,38 @@ export function Navbar({
   device,
   onResetHome,
 }: NavbarProps) {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const joappsUrl = language === "en" ? "https://joapps.com.ar/en" : "https://joapps.com.ar";
+  const logoSrc =
+    typeof window !== "undefined" && window.location.protocol === "file:"
+      ? "./joapps-logo.png"
+      : "/joapps-logo.png";
 
   const handleJoAppsClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (window.stemNautaDesktop?.openExternal) {
       e.preventDefault();
-      window.stemNautaDesktop.openExternal("https://joapps.com.ar");
+      window.stemNautaDesktop.openExternal(joappsUrl);
     }
   };
 
   return (
     <header className="sticky top-0 z-40 w-full border-b border-border/80 bg-background/85 backdrop-blur-md">
-      <div className="mx-auto grid min-h-16 max-w-7xl grid-cols-[auto_1fr_auto] items-center gap-2 px-3 py-2 sm:gap-4 sm:px-6 md:grid-cols-[1fr_auto_1fr] lg:px-8">
+      <div className="mx-auto grid min-h-14 max-w-7xl grid-cols-[auto_1fr_auto] items-center gap-1.5 px-2.5 py-2 sm:min-h-16 sm:gap-4 sm:px-6 md:grid-cols-[1fr_auto_1fr] lg:px-8">
         {/* Left: Clickable JoApps PNG logo -> joapps.com.ar (exact PDFNauta header) */}
         <div className="justify-self-start">
           <a
-            href="https://joapps.com.ar"
+            href={joappsUrl}
             target="_blank"
             rel="noreferrer"
             onClick={handleJoAppsClick}
             title={t.navbar.backToJoApps}
             aria-label={t.navbar.backToJoApps}
-            className="group relative inline-flex shrink-0 items-center rounded-lg bg-zinc-950 px-2 py-1 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] dark:bg-transparent dark:p-0"
+            className="group relative inline-flex shrink-0 items-center rounded-lg bg-zinc-950 px-1.5 py-1 transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] dark:bg-transparent dark:p-0 sm:px-2"
           >
             <img
-              src="./joapps-logo.png"
+              src={logoSrc}
               alt="JoApps"
-              className="h-6 w-auto object-contain sm:h-8 md:h-9"
+              className="h-5 w-auto max-w-[76px] object-contain sm:h-8 sm:max-w-none md:h-9"
             />
             <span className="pointer-events-none absolute left-0 top-full z-50 mt-2 hidden whitespace-nowrap rounded-lg border border-border bg-card px-2.5 py-1 text-[11px] font-semibold text-foreground opacity-0 shadow-lg transition-opacity duration-150 group-hover:opacity-100 md:block">
               {t.navbar.backToJoApps}
@@ -66,19 +71,19 @@ export function Navbar({
         <button
           type="button"
           onClick={onResetHome}
-          className="group flex min-w-0 items-center justify-center gap-2 justify-self-center text-center focus:outline-none sm:gap-3"
+          className="group flex min-w-0 items-center justify-center gap-1.5 justify-self-center text-center focus:outline-none sm:gap-3"
         >
-          <div className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#FACC15] text-[#0A0A0A] shadow-md shadow-[#FACC15]/20 transition-transform duration-200 group-hover:scale-105 sm:h-10 sm:w-10">
-            <AudioWaveform className="h-4 w-4 stroke-[2.4] sm:h-5 sm:w-5" />
+          <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#FACC15] text-[#0A0A0A] shadow-md shadow-[#FACC15]/20 transition-transform duration-200 group-hover:scale-105 sm:h-10 sm:w-10 sm:rounded-xl">
+            <AudioWaveform className="h-3.5 w-3.5 stroke-[2.4] sm:h-5 sm:w-5" />
           </div>
           <div className="flex min-w-0 flex-col items-center leading-none">
             <div className="flex flex-wrap items-center justify-center gap-1 sm:gap-1.5">
-              <span className="text-base font-extrabold tracking-tight text-foreground sm:text-xl">
+              <span className="text-sm font-extrabold tracking-tight text-foreground sm:text-xl">
                 Stem<span className="text-[#EAB308] dark:text-[#FACC15]">Nauta</span>
               </span>
               <Badge
                 variant="local"
-                className="px-2 py-0.5 text-[10px] sm:px-2.5 sm:text-[11px]"
+                className="hidden px-2 py-0.5 text-[10px] sm:inline-flex sm:px-2.5 sm:text-[11px]"
               >
                 {APP_VERSION}
               </Badge>
@@ -96,7 +101,7 @@ export function Navbar({
         </button>
 
         {/* Right: GPU/CPU Device + Offline badge + ES/EN Language Toggle + Theme Toggle (exact PDFNauta/JoApps order) */}
-        <div className="flex items-center gap-2 justify-self-end lg:gap-2.5">
+        <div className="flex shrink-0 items-center gap-1.5 justify-self-end sm:gap-2 lg:gap-2.5">
           {device && (
             <Badge
               variant={device.is_gpu ? "beta" : "outline"}
@@ -126,7 +131,7 @@ export function Navbar({
             onClick={onToggleTheme}
             aria-label={isDark ? t.navbar.switchToLight : t.navbar.switchToDark}
             title={isDark ? t.navbar.switchToLight : t.navbar.switchToDark}
-            className="rounded-xl border-border/90"
+            className="h-8 w-8 rounded-xl border-border/90 sm:h-9 sm:w-9"
           >
             {isDark ? (
               <Sun className="h-4 w-4 text-[#FACC15]" />

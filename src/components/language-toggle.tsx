@@ -31,7 +31,7 @@ export function LanguageToggle({ className }: LanguageToggleProps) {
             onClick={() => setLanguage(item.code)}
             aria-pressed={active}
             className={cn(
-              "rounded-full px-2.5 py-1 text-[13px] leading-none tracking-wide transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]",
+              "rounded-full px-2 py-1 text-[11px] leading-none tracking-wide transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] sm:px-2.5 sm:text-[13px]",
               active
                 ? "bg-[#FACC15] font-bold text-[#0A0A0A] shadow-sm"
                 : "bg-transparent font-medium text-muted-foreground hover:text-foreground"

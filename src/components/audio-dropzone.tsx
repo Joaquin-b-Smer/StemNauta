@@ -52,7 +52,7 @@ export function AudioDropzone({
         }
       }}
       className={cn(
-        "group relative flex cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-6 py-10 text-center transition-all duration-200",
+        "group relative flex w-full cursor-pointer flex-col items-center justify-center rounded-2xl border-2 border-dashed px-4 py-7 text-center transition-all duration-200 sm:px-6 sm:py-10",
         dragging
           ? "scale-[1.01] border-[#FACC15] bg-[#FACC15]/15 shadow-xl shadow-[#FACC15]/15"
           : "border-[#FACC15]/45 bg-card/90 hover:border-[#FACC15] hover:bg-card hover:shadow-lg hover:shadow-[#FACC15]/10",
@@ -87,7 +87,7 @@ export function AudioDropzone({
         MP3 • WAV • FLAC • M4A
       </span>
 
-      <h2 className="mt-2.5 text-base font-bold text-foreground sm:text-lg">
+      <h2 className="mt-2.5 max-w-full break-words text-sm font-bold text-foreground sm:text-lg">
         {dragging
           ? t.dropzone.dropNow
           : selectedFile

@@ -201,11 +201,11 @@ export function TransportBar({
     editingZone !== null && loopingZoneId === editingZone.id;
 
   return (
-    <Card className="p-5 sm:p-6">
+    <Card className="p-4 sm:p-6">
       {/* Top row: Song title + Main Section BPM (Editable!) & Dynamic Compás */}
       <div className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-3 sm:flex-nowrap">
+          <div className="flex shrink-0 items-center gap-2">
             <Button
               type="button"
               size="lg"
@@ -295,7 +295,7 @@ export function TransportBar({
               </div>
             </div>
 
-            <div className="h-8 w-px bg-border" />
+            <div className="hidden h-8 w-px bg-border sm:block" />
 
             {/* Beat slots adapted to selected Compás (4/4, 3/4, 6/8) */}
             <div className="flex flex-col items-center gap-1">

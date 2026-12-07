@@ -18,7 +18,9 @@ import {
 } from "lucide-react";
 import { Navbar, LocalPrivacyBanner } from "@/components/navbar";
 import { Footer } from "@/components/footer";
+import { SeoFaqSection } from "@/components/seo-faq-section";
 import { AudioDropzone } from "@/components/audio-dropzone";
+import { SEO_ROUTES } from "@/lib/seo";
 import { SeparationPanel } from "@/components/separation-panel";
 import { TransportBar } from "@/components/transport-bar";
 import { MixerBoard } from "@/components/mixer-board";
@@ -107,7 +109,9 @@ function buildAutoZonesFromMetronome(
 }
 
 export function App() {
-  const { language, t } = useLanguage();
+  const { language, t, activeRoute, navigateToRoute } = useLanguage();
+  const isCustomSeoRoute = activeRoute.id !== "home";
+  const routeCopy = activeRoute[language];
   const [isDark, setIsDark] = React.useState<boolean>(() => {
     const saved = localStorage.getItem("stemnauta-theme");
     return saved ? saved === "dark" : true;
@@ -930,57 +934,96 @@ export function App() {
           <section className="relative overflow-hidden border-b border-border/70 bg-joapps-grid">
             <div className="pointer-events-none absolute inset-x-0 -top-24 mx-auto h-72 max-w-3xl rounded-full bg-[#FACC15]/10 blur-3xl dark:bg-[#FACC15]/[0.08]" />
 
-            <div className="relative mx-auto max-w-7xl px-4 pb-12 pt-10 sm:px-6 sm:pb-14 sm:pt-12 lg:px-8">
-              <div className="grid items-center gap-8 lg:grid-cols-12">
-                <div className="lg:col-span-6">
-                  <div className="inline-flex items-center gap-2 rounded-full border border-[#FACC15]/35 bg-[#FACC15]/10 px-3.5 py-1 text-xs font-semibold text-[#A16207] dark:text-[#FACC15]">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    {capabilities?.isDesktopNative ? t.hero.pillDesktop : t.hero.pillWeb}
+            <div className="relative mx-auto max-w-7xl px-4 pb-10 pt-8 sm:px-6 sm:pb-14 sm:pt-12 lg:px-8">
+              <div className="grid items-center gap-6 sm:gap-8 lg:grid-cols-12">
+                <div className="min-w-0 lg:col-span-6">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex max-w-full items-center gap-2 rounded-full border border-[#FACC15]/35 bg-[#FACC15]/10 px-3 py-1 text-[11px] font-semibold leading-snug text-[#A16207] dark:text-[#FACC15] sm:px-3.5 sm:text-xs">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">
+                        {capabilities?.isDesktopNative
+                          ? t.hero.pillDesktop
+                          : isCustomSeoRoute
+                            ? routeCopy.pill
+                            : t.hero.pillWeb}
+                      </span>
+                    </div>
+                    {isCustomSeoRoute && (
+                      <button
+                        type="button"
+                        onClick={() => navigateToRoute(SEO_ROUTES[0], language)}
+                        className="rounded-full border border-border bg-card/80 px-3 py-1 text-xs font-semibold text-muted-foreground transition-colors hover:border-[#FACC15]/60 hover:text-foreground"
+                      >
+                        ← {language === "en" ? "All StemNauta tools" : "Todas las funciones"}
+                      </button>
+                    )}
                   </div>
 
-                  <h1 className="mt-4 text-3xl font-extrabold tracking-tight text-foreground sm:text-5xl sm:leading-[1.1]">
-                    {t.hero.titleBefore}{" "}
-                    <span className="text-[#EAB308] dark:text-[#FACC15]">
-                      {t.hero.titleHighlight}
-                    </span>{" "}
-                    {t.hero.titleAfter}
+                  <h1 className="mt-4 break-words text-2xl font-extrabold leading-tight tracking-tight text-foreground sm:text-5xl sm:leading-[1.1]">
+                    {isCustomSeoRoute ? (
+                      <>
+                        {routeCopy.h1Before}
+                        <span className="text-[#EAB308] dark:text-[#FACC15]">
+                          {routeCopy.h1Highlight}
+                        </span>
+                        {routeCopy.h1After}
+                      </>
+                    ) : (
+                      <>
+                        {t.hero.titleBefore}{" "}
+                        <span className="text-[#EAB308] dark:text-[#FACC15]">
+                          {t.hero.titleHighlight}
+                        </span>{" "}
+                        {t.hero.titleAfter}
+                      </>
+                    )}
                   </h1>
 
                   <p className="mt-4 max-w-2xl text-sm leading-relaxed text-muted-foreground sm:text-base">
-                    <strong className="text-foreground">
-                      {t.hero.descStrong}
-                    </strong>{" "}
-                    {t.hero.descRest}
+                    {isCustomSeoRoute ? (
+                      routeCopy.subtitle
+                    ) : (
+                      <>
+                        <strong className="text-foreground">
+                          {t.hero.descStrong}
+                        </strong>{" "}
+                        {t.hero.descRest}
+                      </>
+                    )}
                   </p>
 
-                  <div className="mt-6 flex flex-wrap gap-2.5 text-xs font-medium text-muted-foreground">
-                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                      <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                      {t.hero.badgePrivacy}
+                  <div className="mt-5 flex flex-wrap gap-2 text-xs font-medium text-muted-foreground sm:mt-6 sm:gap-2.5">
+                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-500" />
+                      <span className="break-words">{t.hero.badgePrivacy}</span>
                     </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
-                      <Lock className="h-4 w-4 text-[#FACC15]" />
-                      {capabilities?.isDesktopNative
-                        ? t.hero.badgeDesktop
-                        : t.hero.badgeNoInstall}
+                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
+                      <Lock className="h-4 w-4 shrink-0 text-[#FACC15]" />
+                      <span className="break-words">
+                        {capabilities?.isDesktopNative
+                          ? t.hero.badgeDesktop
+                          : t.hero.badgeNoInstall}
+                      </span>
                     </span>
-                    <span className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
+                    <span className="inline-flex max-w-full items-center gap-1.5 rounded-xl border border-border bg-card/80 px-3 py-1.5">
                       {capabilities?.webgpuSupported ? (
-                        <Zap className="h-4 w-4 text-[#FACC15]" />
+                        <Zap className="h-4 w-4 shrink-0 text-[#FACC15]" />
                       ) : (
-                        <Cpu className="h-4 w-4 text-[#FACC15]" />
+                        <Cpu className="h-4 w-4 shrink-0 text-[#FACC15]" />
                       )}
-                      {capabilities?.deviceInfo.label ?? t.hero.detectingDevice}
+                      <span className="break-words">
+                        {capabilities?.deviceInfo.label ?? t.hero.detectingDevice}
+                      </span>
                     </span>
                   </div>
 
                   {!capabilities?.isDesktopNative && (
-                    <div className="mt-5 flex flex-wrap items-center gap-3 rounded-2xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-3.5 text-xs">
+                    <div className="mt-5 flex flex-col gap-3 rounded-2xl border border-[#FACC15]/30 bg-[#FACC15]/[0.07] p-3.5 text-xs sm:flex-row sm:items-center">
                       <div className="min-w-0 flex-1">
                         <p className="font-bold text-foreground">
                           {t.hero.winCtaTitle}
                         </p>
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground">
                           {t.hero.winCtaDesc}
                         </p>
                       </div>
@@ -988,17 +1031,17 @@ export function App() {
                         href="https://github.com/Joaquin-b-Smer/StemNauta/releases/latest"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-[#FACC15] px-3.5 py-2 text-xs font-extrabold text-[#0A0A0A] shadow-sm transition-colors hover:bg-[#EAB308]"
+                        className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#FACC15] px-3.5 py-2 text-xs font-extrabold text-[#0A0A0A] shadow-sm transition-colors hover:bg-[#EAB308] sm:w-auto"
                       >
-                        <Download className="h-3.5 w-3.5" />
+                        <Download className="h-3.5 w-3.5 shrink-0" />
                         {t.hero.winCtaBtn}
                       </a>
                     </div>
                   )}
                 </div>
 
-                <div className="lg:col-span-6">
-                  <Card className="p-5 sm:p-6">
+                <div className="min-w-0 lg:col-span-6">
+                  <Card className="p-4 sm:p-6">
                     <AudioDropzone
                       onFileSelected={(file) => {
                         setSelectedFile(file);
@@ -1047,11 +1090,11 @@ export function App() {
                           <span className="font-bold text-foreground">
                             {t.hero.resourcesLabel}
                           </span>
-                          <div className="inline-flex rounded-lg border border-border bg-card p-0.5">
+                          <div className="grid w-full grid-cols-2 rounded-lg border border-border bg-card p-0.5 sm:inline-flex sm:w-auto">
                             <button
                               type="button"
                               onClick={() => setComputeMode("auto")}
-                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                              className={`rounded-md px-2 py-1 text-center text-[11px] font-bold leading-tight transition-colors sm:px-2.5 ${
                                 computeMode === "auto"
                                   ? "bg-[#FACC15] text-[#0A0A0A]"
                                   : "text-muted-foreground hover:text-foreground"
@@ -1064,7 +1107,7 @@ export function App() {
                             <button
                               type="button"
                               onClick={() => setComputeMode("cpu")}
-                              className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                              className={`rounded-md px-2 py-1 text-center text-[11px] font-bold leading-tight transition-colors sm:px-2.5 ${
                                 computeMode === "cpu"
                                   ? "bg-[#FACC15] text-[#0A0A0A]"
                                   : "text-muted-foreground hover:text-foreground"
@@ -1184,18 +1227,18 @@ export function App() {
                         size="lg"
                         disabled={!selectedFile || processing || wasmBlocked}
                         onClick={handleStartSeparation}
-                        className="w-full text-sm font-extrabold"
+                        className="w-full text-xs font-extrabold sm:text-sm"
                       >
                         {processing ? (
                           <>
-                            <Loader2 className="h-4 w-4 animate-spin" />
-                            {t.hero.startBtnProcessing}
+                            <Loader2 className="h-4 w-4 shrink-0 animate-spin" />
+                            <span>{t.hero.startBtnProcessing}</span>
                           </>
                         ) : (
                           <>
-                            <AudioWaveform className="h-4 w-4" />
-                            {t.hero.startBtnIdle}
-                            <ArrowRight className="h-4 w-4" />
+                            <AudioWaveform className="h-4 w-4 shrink-0" />
+                            <span>{t.hero.startBtnIdle}</span>
+                            <ArrowRight className="h-4 w-4 shrink-0" />
                           </>
                         )}
                       </Button>
@@ -1208,8 +1251,8 @@ export function App() {
                         onClick={handleTestWithDemoSong}
                         className="w-full border-[#FACC15]/35 text-xs font-bold hover:border-[#FACC15] hover:bg-[#FACC15]/10"
                       >
-                        <Music className="h-3.5 w-3.5 text-[#CA8A04] dark:text-[#FACC15]" />
-                        {t.hero.demoBtn}
+                        <Music className="h-3.5 w-3.5 shrink-0 text-[#CA8A04] dark:text-[#FACC15]" />
+                        <span>{t.hero.demoBtn}</span>
                       </Button>
                     </div>
                   </Card>
@@ -1399,6 +1442,7 @@ export function App() {
             />
           </section>
         )}
+        {view === "upload" && <SeoFaqSection />}
       </main>
 
       <Footer />
