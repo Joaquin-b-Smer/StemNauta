@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Coffee, ExternalLink, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { ChevronDown, Coffee, ExternalLink, Heart, X } from "lucide-react";
 
 export const CAFECITO_URL = "https://cafecito.app/joapps";
 export const PAYPAL_URL = "https://www.paypal.com/paypalme/Appsjoapps/1USD";
@@ -15,6 +15,13 @@ let shownThisSession = false;
 
 type SupportProvider = "cafecito" | "paypal";
 type SupportLang = "es" | "en";
+
+interface SupportOption {
+  id: SupportProvider;
+  name: string;
+  sub: string;
+  href: string;
+}
 
 export function isArgentinaUser(): boolean {
   if (typeof window === "undefined") return true;
@@ -35,6 +42,22 @@ export function isArgentinaUser(): boolean {
     // ignore
   }
   return false;
+}
+
+function getOrderedOptions(isAR: boolean, lang: SupportLang): SupportOption[] {
+  const cafecito: SupportOption = {
+    id: "cafecito",
+    name: "Cafecito",
+    sub: "Argentina",
+    href: CAFECITO_URL,
+  };
+  const paypal: SupportOption = {
+    id: "paypal",
+    name: "PayPal",
+    sub: lang === "en" ? "International · $1 USD" : "Exterior · $1 USD",
+    href: PAYPAL_URL,
+  };
+  return isAR ? [cafecito, paypal] : [paypal, cafecito];
 }
 
 function trackSupportEvent(
@@ -88,6 +111,7 @@ export function SupportPill({
   appName,
   placement = "header_pill",
   variant = "header",
+  menuDirection = "down",
   className = "",
   onAfterClick,
 }: {
@@ -95,48 +119,146 @@ export function SupportPill({
   appName: string;
   placement?: string;
   variant?: "header" | "mobile";
+  menuDirection?: "down" | "up";
   className?: string;
   onAfterClick?: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   const [isAR, setIsAR] = useState(true);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setIsAR(isArgentinaUser());
   }, []);
 
-  const provider: SupportProvider = isAR ? "cafecito" : "paypal";
-  const href = isAR ? CAFECITO_URL : PAYPAL_URL;
-  const label = isAR ? "Cafecito" : lang === "en" ? "Support $1" : "Apoyar $1";
-  const title = isAR
-    ? lang === "en"
-      ? "Support JoApps on Cafecito (Argentina)"
-      : "Invitanos un cafecito para mantener JoApps gratis"
-    : lang === "en"
-      ? "Support JoApps with $1 USD on PayPal"
-      : "Apoyá a JoApps con $1 USD por PayPal";
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(ev.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
 
-  const baseClass =
-    variant === "mobile"
-      ? "inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#FACC15]/45 bg-[#FACC15]/12 px-3.5 py-2.5 text-xs font-bold text-[#A16207] transition hover:bg-[#FACC15] hover:text-zinc-950 dark:text-[#FACC15] dark:hover:text-zinc-950"
-      : "inline-flex items-center gap-1.5 rounded-full border border-[#FACC15]/45 bg-[#FACC15]/12 px-2.5 py-1 text-xs font-bold whitespace-nowrap text-[#A16207] transition hover:bg-[#FACC15] hover:text-zinc-950 dark:text-[#FACC15] dark:hover:text-zinc-950";
+  const label = lang === "en" ? "Donate" : "Donar";
+  const ariaLabel = lang === "en" ? "Donate to JoApps" : "Donar a JoApps";
+  const options = getOrderedOptions(isAR, lang);
+
+  if (variant === "mobile") {
+    return (
+      <div ref={wrapRef} className={`flex w-full flex-col ${className}`.trim()}>
+        <button
+          type="button"
+          aria-label={ariaLabel}
+          aria-expanded={open}
+          aria-haspopup="menu"
+          onClick={() => setOpen((v) => !v)}
+          className="inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-[#FACC15]/45 bg-[#FACC15]/12 px-3.5 py-2.5 text-xs font-bold text-[#A16207] transition hover:bg-[#FACC15] hover:text-zinc-950 dark:text-[#FACC15] dark:hover:text-zinc-950"
+        >
+          <Heart className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} />
+          <span>{label}</span>
+          <ChevronDown
+            className={`h-3.5 w-3.5 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+            strokeWidth={2.4}
+          />
+        </button>
+
+        {open && (
+          <div
+            role="menu"
+            className="mt-1.5 flex flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-1.5 dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            {options.map((opt) => (
+              <a
+                key={opt.id}
+                role="menuitem"
+                href={opt.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => {
+                  saveCooldown("clickedAt");
+                  trackSupportEvent(appName, "support_prompt_click", placement, opt.id);
+                  setOpen(false);
+                  onAfterClick?.();
+                }}
+                className="flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-zinc-900 transition hover:bg-[#FACC15]/15 hover:text-[#A16207] dark:text-zinc-100 dark:hover:text-[#FACC15]"
+              >
+                <span className="flex flex-col leading-tight">
+                  <span className="text-xs font-extrabold">{opt.name}</span>
+                  <span className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {opt.sub}
+                  </span>
+                </span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" strokeWidth={2.2} />
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      title={title}
-      aria-label={title}
-      onClick={() => {
-        saveCooldown("clickedAt");
-        trackSupportEvent(appName, "support_prompt_click", placement, provider);
-        onAfterClick?.();
-      }}
-      className={`${baseClass} ${className}`.trim()}
-    >
-      <Coffee className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} />
-      <span>{label}</span>
-    </a>
+    <div ref={wrapRef} className={`relative inline-flex ${className}`.trim()}>
+      <button
+        type="button"
+        aria-label={ariaLabel}
+        aria-expanded={open}
+        aria-haspopup="menu"
+        onClick={() => setOpen((v) => !v)}
+        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-[#FACC15]/45 bg-[#FACC15]/12 px-2.5 py-1 text-xs font-bold whitespace-nowrap text-[#A16207] transition hover:bg-[#FACC15] hover:text-zinc-950 dark:text-[#FACC15] dark:hover:text-zinc-950"
+      >
+        <Heart className="h-3.5 w-3.5 shrink-0" strokeWidth={2.4} />
+        <span>{label}</span>
+        <ChevronDown
+          className={`h-3 w-3 shrink-0 transition-transform ${open ? "rotate-180" : ""}`}
+          strokeWidth={2.4}
+        />
+      </button>
+
+      {open && (
+        <div
+          role="menu"
+          className={`absolute right-0 z-[80] flex min-w-[215px] flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl shadow-black/25 dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/60 ${
+            menuDirection === "up" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
+          }`}
+        >
+          {options.map((opt) => (
+            <a
+              key={opt.id}
+              role="menuitem"
+              href={opt.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => {
+                saveCooldown("clickedAt");
+                trackSupportEvent(appName, "support_prompt_click", placement, opt.id);
+                setOpen(false);
+                onAfterClick?.();
+              }}
+              className="flex items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-zinc-900 transition hover:bg-[#FACC15]/15 hover:text-[#A16207] dark:text-zinc-100 dark:hover:text-[#FACC15]"
+            >
+              <span className="flex flex-col leading-tight">
+                <span className="text-xs font-extrabold">{opt.name}</span>
+                <span className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  {opt.sub}
+                </span>
+              </span>
+              <ExternalLink className="h-3.5 w-3.5 shrink-0 opacity-70" strokeWidth={2.2} />
+            </a>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -161,20 +283,18 @@ export function SupportInlineHint({
     setIsAR(isArgentinaUser());
   }, []);
 
-  const provider: SupportProvider = isAR ? "cafecito" : "paypal";
-  const href = isAR ? CAFECITO_URL : PAYPAL_URL;
-  const cta = isAR
-    ? lang === "en"
-      ? "buy us a Cafecito"
-      : "invitanos un cafecito"
-    : lang === "en"
-      ? "support us with $1 USD"
-      : "apoyanos con $1 USD";
-
+  const options = getOrderedOptions(isAR, lang);
   const text =
     lang === "en"
       ? messageEn || "Running 100% free with no sign-up. If it helps,"
       : messageEs || "Procesando gratis y sin registro. Si te sirve,";
+  const prefix = lang === "en" ? "donate via" : "doná por";
+  const conj = lang === "en" ? "or" : "o";
+  const linkClass = `font-bold underline underline-offset-2 transition ${
+    forceDark
+      ? "text-[#FACC15] hover:text-amber-300"
+      : "text-[#A16207] hover:text-zinc-950 dark:text-[#FACC15] dark:hover:text-amber-300"
+  }`;
 
   return (
     <p
@@ -182,27 +302,38 @@ export function SupportInlineHint({
         forceDark ? "text-zinc-300" : "text-zinc-600 dark:text-zinc-400"
       } ${className}`.trim()}
     >
-      <Coffee
+      <Heart
         className={`h-3 w-3 shrink-0 ${
           forceDark ? "text-[#FACC15]" : "text-[#CA8A04] dark:text-[#FACC15]"
         }`}
       />
-      <span>{text}</span>
+      <span>
+        {text} {prefix}
+      </span>
       <a
-        href={href}
+        href={options[0].href}
         target="_blank"
         rel="noopener noreferrer"
         onClick={() => {
           saveCooldown("clickedAt");
-          trackSupportEvent(appName, "support_prompt_click", "processing", provider);
+          trackSupportEvent(appName, "support_prompt_click", "processing", options[0].id);
         }}
-        className={`font-bold underline underline-offset-2 transition ${
-          forceDark
-            ? "text-[#FACC15] hover:text-amber-300"
-            : "text-[#A16207] hover:text-zinc-950 dark:text-[#FACC15] dark:hover:text-amber-300"
-        }`}
+        className={linkClass}
       >
-        {cta}
+        {options[0].id === "paypal" ? "PayPal ($1 USD)" : "Cafecito"}
+      </a>
+      <span>{conj}</span>
+      <a
+        href={options[1].href}
+        target="_blank"
+        rel="noopener noreferrer"
+        onClick={() => {
+          saveCooldown("clickedAt");
+          trackSupportEvent(appName, "support_prompt_click", "processing", options[1].id);
+        }}
+        className={linkClass}
+      >
+        {options[1].id === "paypal" ? "PayPal ($1 USD)" : "Cafecito"}
       </a>
       <span>.</span>
     </p>
@@ -261,33 +392,15 @@ export function SupportToast({
 
   if (!visible) return null;
 
-  const primaryProvider: SupportProvider = isAR ? "cafecito" : "paypal";
-  const altProvider: SupportProvider = isAR ? "paypal" : "cafecito";
-  const primaryHref = isAR ? CAFECITO_URL : PAYPAL_URL;
-  const altHref = isAR ? PAYPAL_URL : CAFECITO_URL;
-
+  const options = getOrderedOptions(isAR, lang);
   const title =
     lang === "en" ? titleEn || "All done! Did it help?" : titleEs || "¡Listo! ¿Te sirvió?";
   const body =
     lang === "en"
       ? bodyEn ||
-        `${appName} by JoApps stays 100% free and signup-free thanks to voluntary support.`
+        `${appName} by JoApps stays 100% free and signup-free thanks to your donations.`
       : bodyEs ||
-        `${appName} by JoApps sigue siendo 100% gratis y sin registro gracias a quienes nos dan una mano.`;
-  const cta = isAR
-    ? lang === "en"
-      ? "Buy us a Cafecito"
-      : "Invitanos un cafecito"
-    : lang === "en"
-      ? "Support with $1 USD"
-      : "Apoyar con $1 USD (PayPal)";
-  const alt = isAR
-    ? lang === "en"
-      ? "Outside Argentina? PayPal ($1 USD)"
-      : "¿Desde el exterior? PayPal ($1 USD)"
-    : lang === "en"
-      ? "From Argentina? Cafecito"
-      : "¿Desde Argentina? Cafecito";
+        `${appName} by JoApps sigue siendo 100% gratis y sin registro gracias a tus donaciones.`;
 
   const handleDismiss = () => {
     saveCooldown("dismissedAt");
@@ -326,25 +439,25 @@ export function SupportToast({
       </div>
 
       <div className="mt-3.5 flex flex-col gap-1.5">
-        <a
-          href={primaryHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => handleClick(primaryProvider)}
-          className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#FACC15] px-3.5 py-2.5 text-xs font-extrabold text-zinc-950 transition hover:bg-[#EAB308]"
-        >
-          <span>{cta}</span>
-          <ExternalLink className="h-3.5 w-3.5" strokeWidth={2.4} />
-        </a>
-        <a
-          href={altHref}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={() => handleClick(altProvider)}
-          className="text-center text-[11px] font-medium text-zinc-500 underline underline-offset-2 transition hover:text-[#A16207] dark:text-zinc-400 dark:hover:text-[#FACC15]"
-        >
-          {alt}
-        </a>
+        {options.map((opt, idx) => (
+          <a
+            key={opt.id}
+            href={opt.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={() => handleClick(opt.id)}
+            className={
+              idx === 0
+                ? "inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-[#FACC15] px-3.5 py-2.5 text-xs font-extrabold text-zinc-950 transition hover:bg-[#EAB308]"
+                : "inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2 text-xs font-bold text-zinc-800 transition hover:border-[#FACC15]/50 hover:bg-[#FACC15]/10 hover:text-[#A16207] dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:text-[#FACC15]"
+            }
+          >
+            <span>
+              {opt.name} · {opt.sub}
+            </span>
+            <ExternalLink className="h-3.5 w-3.5" strokeWidth={2.4} />
+          </a>
+        ))}
       </div>
     </aside>
   );

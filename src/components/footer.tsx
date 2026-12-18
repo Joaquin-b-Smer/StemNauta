@@ -144,6 +144,7 @@ export function Footer() {
               lang={language}
               appName="StemNauta"
               placement="footer_pill"
+              menuDirection="up"
             />
           </div>
         </div>
