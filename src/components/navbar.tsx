@@ -148,6 +148,14 @@ export function Navbar({
           </Button>
         </div>
       </div>
+
+      {/* Slim mobile/tablet bar with Donate */}
+      <div className="flex items-center justify-between gap-2 border-t border-border/70 px-3 py-1.5 sm:px-6 lg:hidden">
+        <span className="truncate text-[11px] font-medium text-muted-foreground">
+          {language === "en" ? "100% free · No sign-up" : "100% gratis · Sin registro"}
+        </span>
+        <SupportPill lang={language} appName="StemNauta" placement="mobile_header_pill" />
+      </div>
     </header>
   );
 }
