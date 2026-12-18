@@ -106,7 +106,7 @@ export function Navbar({
           {device && (
             <Badge
               variant={device.is_gpu ? "beta" : "outline"}
-              className="hidden py-1 text-xs xl:inline-flex"
+              className="hidden whitespace-nowrap py-1 text-xs 2xl:inline-flex"
               title={`${t.navbar.engineTitlePrefix}: ${device.label}`}
             >
               {device.is_gpu ? (
@@ -118,7 +118,7 @@ export function Navbar({
             </Badge>
           )}
 
-          <Badge variant="local" className="hidden py-1 text-xs md:inline-flex">
+          <Badge variant="local" className="hidden whitespace-nowrap py-1 text-xs xl:inline-flex">
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
             <span>{t.navbar.localBadge}</span>
           </Badge>
