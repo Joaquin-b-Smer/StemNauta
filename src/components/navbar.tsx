@@ -11,6 +11,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { LanguageToggle } from "@/components/language-toggle";
+import { SupportPill } from "@/components/support-prompt";
 import { useLanguage } from "@/context/language-context";
 import { APP_VERSION } from "@/config/version";
 import type { DeviceInfo } from "@/types/stemnauta";
@@ -121,6 +122,12 @@ export function Navbar({
             <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
             <span>{t.navbar.localBadge}</span>
           </Badge>
+
+          <SupportPill
+            lang={language}
+            appName="StemNauta"
+            className="hidden lg:inline-flex"
+          />
 
           <LanguageToggle />
 

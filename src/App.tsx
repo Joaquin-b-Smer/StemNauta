@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { Navbar, LocalPrivacyBanner } from "@/components/navbar";
 import { Footer } from "@/components/footer";
+import { SupportToast, triggerSupportPrompt } from "@/components/support-prompt";
 import { SeoFaqSection } from "@/components/seo-faq-section";
 import { AudioDropzone } from "@/components/audio-dropzone";
 import { SEO_ROUTES } from "@/lib/seo";
@@ -517,6 +518,7 @@ export function App() {
         buildAutoZonesFromMetronome(result.metronomeStandard, result.duration)
       );
       setView("mixer");
+      triggerSupportPrompt(2000);
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
         setUploadError("Separación cancelada.");
@@ -885,6 +887,7 @@ export function App() {
         metronome: activeMetronome,
       });
 
+      triggerSupportPrompt(1600);
       setLastExportMessage(
         kind === "stems"
           ? `${t.hero.exportDoneZipPrefix} ${exportFormat.toUpperCase()} ${t.hero.exportStereoWord} ${savedName}`
@@ -1446,6 +1449,14 @@ export function App() {
       </main>
 
       <Footer />
+      <SupportToast
+        lang={language}
+        appName="StemNauta"
+        titleEs="¡Tus 5 pistas están listas!"
+        titleEn="Your 5 stems are ready!"
+        bodyEs="StemNauta separa canciones 100% local, gratis y sin límites. Si te sirvió para practicar, podés apoyarnos."
+        bodyEn="StemNauta splits songs 100% locally for free with no limits. If it helped you practice, support us."
+      />
     </div>
   );
 }

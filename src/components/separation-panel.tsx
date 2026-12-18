@@ -10,6 +10,7 @@ import {
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SupportInlineHint } from "@/components/support-prompt";
 import { useLanguage } from "@/context/language-context";
 import { formatEta } from "@/lib/utils";
 import type { DeviceInfo } from "@/types/stemnauta";
@@ -28,7 +29,7 @@ export function SeparationPanel({
   device,
   onCancel,
 }: SeparationPanelProps) {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
   const pct = Math.max(1, Math.min(100, Math.round(progress.percent)));
   const isPhase1 = progress.phase === "downloading" || progress.downloadingModel;
   const isGpu =
@@ -192,6 +193,14 @@ export function SeparationPanel({
             {t.separation.privacyNote}
           </span>
         </div>
+
+        <SupportInlineHint
+          lang={language}
+          appName="StemNauta"
+          className="pt-2 w-full"
+          messageEs="Separando tus 5 pistas gratis y sin subir tu canción. Si te sirve,"
+          messageEn="Splitting your 5 stems locally for free. If it helps,"
+        />
       </div>
 
       {isPhase1 && (
