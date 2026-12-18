@@ -99,7 +99,7 @@ function buildNoscriptFallback(route, lang) {
     })
     .join(' · ');
   const suffix = lang === 'en' ? '/en' : '';
-  const ecosystemLinks = `<p style="margin-top:20px">JoApps Ecosystem: <a href="https://joapps.com.ar${suffix}">JoApps</a> · <a href="https://pdfnauta.joapps.com.ar${suffix}">PDFNauta</a> · <a href="https://convernauta.joapps.com.ar${suffix}">ConverNauta</a> · <a href="https://voznauta.joapps.com.ar${suffix}">VozNauta</a> · <a href="https://modinauta.joapps.com.ar${suffix}">ModiNauta</a></p>`;
+  const ecosystemLinks = `<p style="margin-top:20px">JoApps Ecosystem: <a href="https://joapps.com.ar${suffix}">JoApps</a> · <a href="https://pdfnauta.joapps.com.ar${suffix}">PDFNauta</a> · <a href="https://convernauta.joapps.com.ar${suffix}">ConverNauta</a> · <a href="https://voznauta.joapps.com.ar${suffix}">VozNauta</a> · <a href="https://modinauta.joapps.com.ar${suffix}">ModiNauta</a> · <a href="https://verinauta.joapps.com.ar/">VeriNauta</a></p>`;
 
   return `<noscript><main style="max-width:860px;margin:40px auto;padding:20px;font-family:system-ui,sans-serif;color:#fff;background:#0a0a0a;"><h1>${escapeHtml(heading)}</h1><p>${escapeHtml(copy.subtitle)}</p>${faqsHtml}<nav style="margin-top:24px">${linksHtml}</nav>${ecosystemLinks}</main></noscript>`;
 }

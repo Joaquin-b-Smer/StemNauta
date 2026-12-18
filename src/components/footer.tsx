@@ -6,6 +6,7 @@ import {
   FileText,
   Globe,
   Home,
+  Instagram,
   Mic,
   ShieldCheck,
 } from "lucide-react";
@@ -60,6 +61,12 @@ export function Footer() {
             desc: "Free AI room & space makeover with Before/After & budget",
             Icon: Home,
           },
+          {
+            href: "https://verinauta.joapps.com.ar/",
+            name: "VeriNauta",
+            desc: "100% local Instagram follower analyzer & giveaway picker",
+            Icon: Instagram,
+          },
         ]
       : [
           {
@@ -91,6 +98,12 @@ export function Footer() {
             name: "ModiNauta",
             desc: "Rediseño de espacios con IA gratis, Antes/Después y presupuesto",
             Icon: Home,
+          },
+          {
+            href: "https://verinauta.joapps.com.ar/",
+            name: "VeriNauta",
+            desc: "Analizador de seguidores de Instagram 100% local, sin contraseñas",
+            Icon: Instagram,
           },
         ];
 
@@ -156,7 +169,7 @@ export function Footer() {
           </p>
           <nav
             aria-label={ecosystemTitle}
-            className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
+            className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3"
           >
             {sisterApps.map(({ href, name, desc, Icon }) => (
               <a
