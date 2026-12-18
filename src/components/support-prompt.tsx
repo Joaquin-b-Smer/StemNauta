@@ -112,6 +112,7 @@ export function SupportPill({
   placement = "header_pill",
   variant = "header",
   menuDirection = "down",
+  menuAlign = "right",
   className = "",
   onAfterClick,
 }: {
@@ -120,6 +121,7 @@ export function SupportPill({
   placement?: string;
   variant?: "header" | "mobile";
   menuDirection?: "down" | "up";
+  menuAlign?: "right" | "center" | "left";
   className?: string;
   onAfterClick?: () => void;
 }) {
@@ -207,8 +209,16 @@ export function SupportPill({
     );
   }
 
+  const displayClass = /\bhidden\b/.test(className) ? "" : "inline-flex";
+  const alignClass =
+    menuAlign === "center"
+      ? "left-1/2 -translate-x-1/2"
+      : menuAlign === "left"
+        ? "left-0"
+        : "right-0";
+
   return (
-    <div ref={wrapRef} className={`relative inline-flex ${className}`.trim()}>
+    <div ref={wrapRef} className={`relative ${displayClass} ${className}`.trim()}>
       <button
         type="button"
         aria-label={ariaLabel}
@@ -228,7 +238,7 @@ export function SupportPill({
       {open && (
         <div
           role="menu"
-          className={`absolute right-0 z-[80] flex min-w-[215px] flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl shadow-black/25 dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/60 ${
+          className={`absolute ${alignClass} z-[80] flex min-w-[215px] flex-col gap-1 rounded-xl border border-zinc-200 bg-white p-1.5 shadow-xl shadow-black/25 dark:border-zinc-800 dark:bg-zinc-950 dark:shadow-black/60 ${
             menuDirection === "up" ? "bottom-[calc(100%+8px)]" : "top-[calc(100%+8px)]"
           }`}
         >
