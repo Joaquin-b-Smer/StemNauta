@@ -213,15 +213,60 @@ export function Footer() {
             </a>{" "}
             — {t.footer.freeTag}
           </p>
-          <p className="inline-flex flex-wrap items-center gap-1.5 font-medium text-foreground/85">
-            <span>StemNauta</span>
-            <Badge variant="local" className="text-[11px]">
-              {APP_VERSION}
-            </Badge>
-            <span>
-              - {APP_VERSION_STATUS} • {APP_RELEASE_DATE}
-            </span>
-          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <a
+              href={language === "en" ? "https://joapps.com.ar/en/privacy" : "https://joapps.com.ar/privacidad"}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) =>
+                handleExternal(
+                  e,
+                  language === "en"
+                    ? "https://joapps.com.ar/en/privacy"
+                    : "https://joapps.com.ar/privacidad"
+                )
+              }
+              className="transition-colors hover:text-[#CA8A04] dark:hover:text-[#FACC15]"
+            >
+              {language === "en" ? "Privacy" : "Privacidad"}
+            </a>
+            <a
+              href={language === "en" ? "https://joapps.com.ar/en/terms" : "https://joapps.com.ar/terminos"}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) =>
+                handleExternal(
+                  e,
+                  language === "en"
+                    ? "https://joapps.com.ar/en/terms"
+                    : "https://joapps.com.ar/terminos"
+                )
+              }
+              className="transition-colors hover:text-[#CA8A04] dark:hover:text-[#FACC15]"
+            >
+              {language === "en" ? "Terms" : "Términos"}
+            </a>
+            <a
+              href={`https://joapps.com.ar${langSuffix}#contacto`}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) =>
+                handleExternal(e, `https://joapps.com.ar${langSuffix}#contacto`)
+              }
+              className="transition-colors hover:text-[#CA8A04] dark:hover:text-[#FACC15]"
+            >
+              {language === "en" ? "Contact" : "Contacto"}
+            </a>
+            <p className="inline-flex flex-wrap items-center gap-1.5 font-medium text-foreground/85">
+              <span>StemNauta</span>
+              <Badge variant="local" className="text-[11px]">
+                {APP_VERSION}
+              </Badge>
+              <span>
+                - {APP_VERSION_STATUS} • {APP_RELEASE_DATE}
+              </span>
+            </p>
+          </div>
         </div>
       </div>
     </footer>
